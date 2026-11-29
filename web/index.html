@@ -38,6 +38,7 @@
   </label>
   <button id="btn-export" class="ghost">导出 CSV</button>
   <button id="btn-reparse" class="ghost">重跑本插件</button>
+  <button id="btn-lsass" class="ghost" title="从 lsass 进程内存提取 wdigest 明文 / MSV 哈希（MemProcFS + pypykatz）">提取 lsass 凭据</button>
   <button id="btn-crack-all" class="ghost" hidden title="把当前列表里所有哈希一起爆破">爆破全部</button>
   <button id="btn-check-all" class="ghost" hidden title="勾上当前列表里所有可 dump 的对象">全选</button>
   <button id="btn-dump-page" class="ghost" hidden disabled title="dump 勾选的对象">开始 dump</button>
@@ -125,6 +126,23 @@
       <span id="crack-status"></span>
     </div>
     <div id="crack-result"></div>
+  </div>
+</dialog>
+
+<dialog id="lsass-dlg">
+  <div class="detail-head">
+    <strong id="lsass-title">lsass 凭据提取</strong>
+    <div><button class="ghost" id="lsass-close">关闭</button></div>
+  </div>
+  <div class="crack-body">
+    <div class="crack-row"><span class="crack-lbl">镜像</span><span id="lsass-img" class="crack-mono"></span></div>
+    <div class="crack-row"><span class="crack-lbl">lsass</span><span id="lsass-pid" class="crack-mono"></span></div>
+    <div class="crack-row"><span class="crack-lbl">依赖</span><span id="lsass-deps" class="crack-mono"></span></div>
+    <div class="crack-actions">
+      <button id="lsass-run">开始提取</button>
+      <span id="lsass-status"></span>
+    </div>
+    <div id="lsass-result"></div>
   </div>
 </dialog>
 

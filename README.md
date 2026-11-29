@@ -264,6 +264,59 @@ System
 
 需要 `MEMFORGE_VOL2` 指向 vol2 standalone exe，或放在 `D:\tools\vol2\`。
 
+## lsass 凭据提取（wdigest 明文）
+
+副栏的 **提取 lsass 凭据** 按钮：从 lsass 进程内存里挖 wdigest 明文和 MSV 哈希。
+
+**为什么不能只靠 `lsadump`**：`windows.registry.lsadump` 读的是 SECURITY hive 的
+LSA secrets（DefaultPassword / DPAPI / NL$KM），和 lsass 内存里的 wdigest 缓存是两条完全不同的路径。
+Windows 8.1 之前 wdigest **默认在内存里存明文密码**，这是 mimikatz `sekurlsa::logonpasswords` 吃的数据。
+
+### 依赖
+
+| 组件 | 用途 | 装法 |
+|---|---|---|
+| MemProcFS | 挂载镜像，提供 `pid\<pid>\vmemd\` 带地址的内存段 | 解压即用；需 Dokan 2.x |
+| pypykatz | 解析 lsass 内存结构（mimikatz 的 Python 实现） | `pip install pypykatz` |
+
+找不到 MemProcFS 时设环境变量 `MEMFORGE_MEMPROCFS` 指到 exe。
+
+### 为什么不用 memmap / mimikatz 直连
+
+实测（1 GB 的 Win7SP1x64 镜像）三条路都断了：
+
+| 尝试 | 结果 |
+|---|---|
+| Vol2 `mimikatz` 插件 | standalone 版**没有**这个插件（报 `You must specify something to do`） |
+| Vol3 `windows.memmap --dump` | 只导出 277 MB，**lsass.exe (0xffee0000) 和 wdigest (0x7fefd090000) 都越界** |
+| 拿上面那块包单段 minidump 喂 mimikatz | `0xC0000005` ACCESS_VIOLATION |
+| **MemProcFS vmemd 段（3322 个，带 VA）→ 多段 minidump** | **pypykatz 21 秒解出明文** |
+
+mimikatz 2.2.0 在同一份多段 dump 上仍然 AV 崩溃（推测缺 ThreadListStream，未验证），
+pypykatz 可以解 —— 两者的 sekurlsa 逻辑同源。
+
+### 实测数据（`计算机取证\1.dmp`，Win7SP1x64，1 GB）
+
+```
+挂载          1.5 s
+读 3322 段   14 s   （510.6 MB）
+构造 minidump 2 s
+pypykatz 解析 2 s
+───────────────────
+合计          21 s
+
+WIN-HATSULLQMF0\taqi7   明文 anxinqi   NT 7f21caca5685f10d9e849cc84c340528
+```
+
+产出的 minidump 落在 `%LOCALAPPDATA%\MemForge\extract\lsass-<时间戳>\lsass-<pid>.dmp`，
+也可以自己拿去喂 mimikatz：`sekurlsa::minidump <文件>`。
+
+### 限制
+
+- **Win8.1 之后 wdigest 默认不再缓存明文**（需注册表 `UseLogonCredential=1`），那时只有 MSV 哈希
+- 需要镜像里有完整的 lsass 内存；被裁剪的镜像会拿到空结果
+- MemProcFS 是 **AGPL**，不随本工具的 Release 打包，要自己装
+
 ## 哈希爆破与 LSA 机密解码
 
 「注册表凭据」标签里：

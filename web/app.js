@@ -230,6 +230,117 @@ async function decodeLsa(hexstr, label) {
   }
 }
 
+// ---------------- lsass 凭据提取 ----------------
+let LSASS_POLL = null;
+
+async function openLsass() {
+  $('#lsass-title').textContent = 'lsass 凭据提取';
+  $('#lsass-result').innerHTML = '';
+  $('#lsass-status').textContent = '';
+  $('#lsass-img').textContent = '…';
+  $('#lsass-pid').textContent = '…';
+  $('#lsass-deps').textContent = '…';
+  $('#lsass-dlg').showModal();
+  try {
+    const d = await api('/api/lsass/info');
+    $('#lsass-img').textContent = d.image || '（db 模式，没有镜像路径）';
+    $('#lsass-pid').textContent = d.lsass_pid ? ('PID ' + d.lsass_pid) : '没在 pslist 里找到';
+    const deps = [];
+    deps.push(d.memprocfs ? 'MemProcFS ✓' : 'MemProcFS ✗');
+    deps.push(d.pypykatz ? 'pypykatz ✓' : 'pypykatz ✗');
+    $('#lsass-deps').textContent = deps.join('  ·  ');
+    if (!d.memprocfs || !d.pypykatz) {
+      $('#lsass-status').textContent = '缺少依赖，无法提取';
+      $('#lsass-run').disabled = true;
+    } else if (!d.image) {
+      $('#lsass-status').textContent = 'db 模式没有镜像路径，无法挂载';
+      $('#lsass-run').disabled = false;
+    } else {
+      $('#lsass-run').disabled = false;
+    }
+  } catch (e) {
+    $('#lsass-deps').textContent = '探测失败：' + e.message;
+  }
+}
+
+async function runLsass() {
+  const btn = $('#lsass-run');
+  const st = $('#lsass-status');
+  btn.disabled = true;
+  $('#lsass-result').innerHTML = '';
+  st.textContent = '启动中…';
+  try {
+    const r = await fetch('/api/lsass/extract', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || ('HTTP ' + r.status));
+    pollLsass();
+  } catch (e) {
+    st.textContent = '启动失败：' + e.message;
+    btn.disabled = false;
+  }
+}
+
+function pollLsass() {
+  if (LSASS_POLL) clearInterval(LSASS_POLL);
+  LSASS_POLL = setInterval(async () => {
+    try {
+      const d = await api('/api/lsass/status');
+      $('#lsass-status').textContent = (d.stage || '') + '  ' + (d.pct || 0) + '%  ·  ' + (d.elapsed || 0) + 's';
+      if (!d.running) {
+        clearInterval(LSASS_POLL);
+        LSASS_POLL = null;
+        $('#lsass-run').disabled = false;
+        if (d.error) {
+          $('#lsass-status').textContent = '失败：' + d.error;
+          return;
+        }
+        renderLsass(d.result || {});
+      }
+    } catch (e) {
+      clearInterval(LSASS_POLL);
+      LSASS_POLL = null;
+      $('#lsass-run').disabled = false;
+      $('#lsass-status').textContent = '轮询失败：' + e.message;
+    }
+  }, 800);
+}
+
+function renderLsass(res) {
+  const creds = res.creds || [];
+  const plains = creds.filter((c) => c.plain);
+  let html = '<div class="crack-row" style="margin-top:6px">' +
+    '<span class="crack-lbl">结果</span><span class="crack-mono">' +
+    esc(creds.length + ' 个账号 · ' + plains.length + ' 个明文 · dump ' + (res.dump_mb || 0) + ' MB / ' +
+        (res.segments || 0) + ' 段 / ' + (res.modules || 0) + ' 模块') + '</span></div>';
+  if (!creds.length) {
+    html += '<div class="crack-miss">没有解出任何凭据。可能这个系统的 wdigest 没缓存明文（Win8.1+ 默认关闭），' +
+      '也可能需要调 pid 或该进程内存不完整。</div>';
+    $('#lsass-result').innerHTML = html;
+    return;
+  }
+  html += '<div class="lsass-wrap"><table class="lsass-table"><thead><tr>' +
+    '<th>账号</th><th>明文</th><th>NT 哈希</th><th>来源</th></tr></thead><tbody>';
+  for (const c of creds) {
+    const cls = c.plain ? ' class="has-plain"' : '';
+    html += '<tr' + cls + '>' +
+      '<td class="who">' + esc(c.who) + '</td>' +
+      '<td class="pw">' + esc(c.plain || '—') + '</td>' +
+      '<td class="hash">' + esc(c.nt || '—') + '</td>' +
+      '<td class="hash">' + esc((c.sources || []).join(',')) + '</td>' +
+      '</tr>';
+  }
+  html += '</tbody></table></div>';
+  if (res.dump) {
+    html += '<div class="crack-miss" style="margin-top:6px">minidump 已保存在 <code>' + esc(res.dump) +
+      '</code>，可以直接丢给 mimikatz：<code>sekurlsa::minidump "该文件"</code></div>';
+  }
+  $('#lsass-result').innerHTML = html;
+  $('#lsass-status').textContent = '完成 · ' + (res.plain_count || 0) + ' 个明文';
+}
+
 function showSymbolError(err) {
   const el = $('#banner');
   if (!err) { el.hidden = true; return; }
@@ -765,6 +876,9 @@ $('#detail-close').onclick = () => $('#detail').close();
 $('#btn-dump-page').onclick = doBatchDump;
 $('#btn-check-all').onclick = toggleAllChecked;
 $('#crack-close').onclick = () => $('#crack-dlg').close();
+$('#lsass-close').onclick = () => { if (LSASS_POLL) { clearInterval(LSASS_POLL); LSASS_POLL = null; } $('#lsass-dlg').close(); };
+$('#btn-lsass').onclick = openLsass;
+$('#lsass-run').onclick = runLsass;
 $('#btn-crack-all').onclick = () => {
   const pool = S.rows.filter((r) => r.raw && r.raw.nthash)
     .map((r) => ({ user: r.raw.User || '', hash: r.raw.nthash }));

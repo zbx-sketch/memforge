@@ -300,3 +300,20 @@ body.focus .row .cell { line-height: 24px; }
 .crack-hit .p { color: #7fe3a0; font-family: Consolas, monospace; word-break: break-all; }
 .crack-miss { color: var(--dim); font-size: 13px; line-height: 1.8; }
 .crack-miss b { color: var(--warn, #e0b64a); }
+
+.crack-mono { font: 12px/1.5 Consolas, monospace; color: #cfe3f5; word-break: break-all; }
+#lsass-dlg { width: min(900px, 84vw); }
+.lsass-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.lsass-table th {
+  text-align: left; color: var(--dim); font-weight: 500; font-size: 11px;
+  padding: 5px 8px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg2);
+}
+.lsass-table td {
+  padding: 5px 8px; border-bottom: 1px solid #1a2430;
+  font-family: Consolas, monospace; word-break: break-all;
+}
+.lsass-table tr.has-plain td { background: #12261a; }
+.lsass-table .pw { color: #7fe3a0; font-weight: 600; }
+.lsass-table .who { color: var(--acc); }
+.lsass-table .hash { color: #9fb4c9; font-size: 11px; }
+.lsass-wrap { max-height: 46vh; overflow: auto; margin-top: 8px; }

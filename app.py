@@ -293,6 +293,142 @@ def api_lsa_decode(payload: dict):
     return C.decode_lsa_secret(hexstr)
 
 
+# ---------------- lsass 凭据提取（MemProcFS + pypykatz） ----------------
+LSA_STATE: dict = {"running": False, "stage": "", "pct": 0, "error": None,
+                   "result": None, "started": 0.0}
+_LSA_LOCK = threading.Lock()
+
+
+def _find_lsass_pid() -> tuple[int | None, list[dict]]:
+    """从已解析的 pslist 里找 lsass。"""
+    s = st()
+    cands = []
+    try:
+        rows, _total = s.rows(None, None, 0, 4000, None, None, False)
+    except Exception:  # noqa: BLE001
+        return None, []
+    for r in rows:
+        plug = str(r.get("plugin") or "")
+        if "pslist" not in plug.lower() and "psscan" not in plug.lower():
+            continue
+        raw = r.get("raw")
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get("Name") or raw.get("ImageFileName") or "")
+        if not name.lower().startswith("lsass"):
+            continue
+        try:
+            pid = int(raw.get("PID"))
+        except (TypeError, ValueError):
+            continue
+        cands.append({"pid": pid, "name": name, "plugin": plug})
+    return (cands[0]["pid"] if cands else None), cands
+
+
+@app.get("/api/lsass/info")
+def api_lsass_info():
+    from core import lsa as L
+    pid, cands = _find_lsass_pid()
+    backend = st().get_meta("backend") or "vol3"
+    return {
+        "ok": True,
+        "memprocfs": L.find_memprocfs(),
+        "pypykatz": _has_pypykatz(),
+        "image": STATE.get("image"),
+        "backend": backend,
+        "lsass_pid": pid,
+        "candidates": cands[:5],
+        "note": "Vol2 后端的老系统（XP/2003）wdigest 也有明文，但本功能按 Vol3 的模块列表构造 minidump",
+    }
+
+
+def _has_pypykatz() -> bool:
+    try:
+        import pypykatz  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def _lsass_modules(pid: int) -> list[tuple[int, int, str]]:
+    """用 Vol3 dlllist 拿 lsass 的模块（minidump 的 ModuleList 用）。"""
+    import subprocess
+    img = STATE.get("image")
+    runner = STATE.get("runner")
+    if not runner or not img:
+        return []
+    out: list[tuple[int, int, str]] = []
+    try:
+        text = runner.run_raw(["windows.dlllist", "--pid", str(pid)], timeout=300)
+    except Exception:  # noqa: BLE001
+        return []
+    for line in (text or "").splitlines():
+        parts = line.split("	")
+        if len(parts) < 5:
+            continue
+        try:
+            b = int(parts[2], 16)
+            sz = int(parts[3], 16)
+        except (ValueError, IndexError):
+            continue
+        nm = parts[4].strip()
+        if nm:
+            out.append((b, sz, nm))
+    return out
+
+
+@app.post("/api/lsass/extract")
+def api_lsass_extract(payload: dict):
+    from core import lsa as L
+    with _LSA_LOCK:
+        if LSA_STATE["running"]:
+            raise HTTPException(409, "上一次提取还在进行")
+        LSA_STATE.update({"running": True, "stage": "准备", "pct": 0,
+                          "error": None, "result": None, "started": time.time()})
+    image = STATE.get("image")
+    if not image:
+        LSA_STATE.update({"running": False, "error": "没有加载镜像（用 --db 模式无法提取）"})
+        raise HTTPException(400, "没有镜像路径")
+    pid = payload.get("pid")
+    if not pid:
+        found, _c = _find_lsass_pid()
+        pid = found
+    if not pid:
+        LSA_STATE.update({"running": False, "error": "没在 pslist 里找到 lsass.exe"})
+        raise HTTPException(400, "找不到 lsass 进程")
+    pid = int(pid)
+    workdir = os.path.join(EXTRACT, "lsass-%s" % time.strftime("%Y%m%d-%H%M%S"))
+    mods = _lsass_modules(pid)
+
+    def _progress(stage: str, pct: int):
+        LSA_STATE.update({"stage": stage, "pct": pct})
+
+    def _work():
+        try:
+            res = L.extract(image, pid, workdir, modules=mods, progress=_progress)
+            LSA_STATE.update({"result": res, "running": False, "pct": 100,
+                              "stage": "完成" if res.get("ok") else "失败",
+                              "error": None if res.get("ok") else res.get("error")})
+        except Exception as exc:  # noqa: BLE001
+            LSA_STATE.update({"running": False, "error": "%s: %s" % (type(exc).__name__, exc),
+                              "stage": "异常"})
+
+    threading.Thread(target=_work, daemon=True).start()
+    return {"ok": True, "pid": pid, "modules": len(mods), "workdir": workdir}
+
+
+@app.get("/api/lsass/status")
+def api_lsass_status():
+    out = dict(LSA_STATE)
+    out["elapsed"] = round(time.time() - LSA_STATE["started"], 1) if LSA_STATE.get("started") else 0
+    return out
+
+
 @app.get("/api/meta")
 def api_meta():
     s = st()
