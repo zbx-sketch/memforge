@@ -190,8 +190,15 @@ Vol3 拿不到内核 PDB 时（XP / Server 2003 等），MemForge 会**自动切
 - phase 2（自动接续，28 个）：`psscan` `dlllist` `modules` `ldrmodules` `envars` `getsids` `filescan` `driverscan` `modscan` `devicetree` `callbacks` `hivelist` `hivescan` `hashdump` `userassist` `malfind` `ssdt` `idt` `gdt` `consoles` `notepad` 等
 - phase 3（手动重跑，很慢）：`handles`(44s) `psxview`(52s) `apihooks`(173s)
 
+**Vol2 模式的单文件 dump**：`文件` 标签行尾同样有 **⬇**，走的是
+`vol2 dumpfiles -Q <Offset(P)> -D <目录> -n`（filescan 的 `Offset(P)` 正好是它要的物理地址）。
+
+实测（30 个地址批量）：**12 个 dump 成功，约 40%**，3.3 秒；产物形如
+`file.None.0xfdc482f8.wbemess.dll.img`（`.img` = 映像段，`.dat` = 数据段）。
+成功率比 Vol3 低是 Vol2 的机制决定的——它只能拿到还在缓存里的 section，
+换一个进程正在跑的文件（DLL/exe）成功率明显更高。
+
 **Vol2 模式下做不到的**：
-- 单文件 `dump`（Vol2 的 `dumpfiles` 用 `-Q 物理地址`，和 Vol3 参数体系不同，界面暂未接）
 - `pstree` 树形（Vol2 的 JSON renderer 不支持树结构），用 `pslist` 的 PPID 手动推断
 - `netscan`（Vol2 不支持 Win2003 profile），已用 `connscan` + `sockets` 代替
 

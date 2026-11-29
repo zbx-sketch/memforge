@@ -179,6 +179,7 @@ def _symbol_gate(jm: JobManager, store: Store) -> None:
             if v2jm is not None:
                 STATE["jobs"] = v2jm
                 STATE["backend"] = "vol2"
+                STATE["vol2_runner"] = v2jm.runner
                 store.set_meta("symbol_error", "")
                 v2jm.start_phase(1)
                 _auto_phase2(v2jm, store)
@@ -402,9 +403,6 @@ def api_dumpfile(physaddr: str | None = None, virtaddr: str | None = None,
     filescan 的 Offset 是物理地址 → 传 physaddr；
     malfind / 进程内存是虚拟地址 → 传 virtaddr（可带 pid）。
     """
-    runner = STATE.get("runner")
-    if not runner:
-        raise HTTPException(503, "未初始化")
     if not (physaddr or virtaddr or pid):
         raise HTTPException(400, "需要 physaddr / virtaddr / pid 之一")
 
@@ -412,6 +410,30 @@ def api_dumpfile(physaddr: str | None = None, virtaddr: str | None = None,
     sub = "dump-" + stamp
     outdir = os.path.join(EXTRACT, sub)
     os.makedirs(outdir, exist_ok=True)   # Vol3 的 -o 不会自己创建目录
+
+    backend = st().get_meta("backend") or "vol3"
+    if backend == "vol2":
+        r2 = STATE.get("vol2_runner")
+        if not r2 or not physaddr:
+            raise HTTPException(400, "Vol2 后端只支持按物理地址 dump（physaddr）")
+        res2 = r2.dump_files([physaddr], outdir)
+        files = []
+        for name in sorted(os.listdir(outdir)):
+            p = os.path.join(outdir, name)
+            if os.path.isfile(p):
+                files.append({
+                    "name": name,
+                    "size": os.path.getsize(p),
+                    "rel": sub + "/" + name,
+                    "kind": "data" if name.endswith(".dat") else "image",
+                })
+        return {"ok": bool(files), "target": label or physaddr, "dir": outdir,
+                "count": len(files), "files": files, "rc": res2.get("rc"),
+                "log": ((res2.get("stderr") or "") + (res2.get("stdout") or "")).strip()[-1200:]}
+
+    runner = STATE.get("runner")
+    if not runner:
+        raise HTTPException(503, "未初始化")
 
     extra: list[str] = []
     if pid:

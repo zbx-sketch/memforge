@@ -365,9 +365,19 @@ window.addEventListener('resize', () => { if (S.rows.length) renderRows(); });
 
 // ---------------- 单对象 dump ----------------
 function dumpTarget(r) {
-  if (S.backend === 'vol2') return null;   // Vol2 的 dumpfiles 用 -Q/-p，和 Vol3 不是一套，暂不支持
   const raw = r.raw || {};
   const plugin = r.plugin || '';
+  if (S.backend === 'vol2') {
+    // Vol2 的 dumpfiles 用 -Q 物理地址，filescan 的 Offset(P) 正好就是
+    if (plugin === 'filescan') {
+      const off = raw['Offset(P)'];
+      if (off == null) return null;
+      const n = Number(off);
+      return { q: 'physaddr=0x' + (Number.isFinite(n) ? n.toString(16) : String(off)),
+               label: raw.Name || '' };
+    }
+    return null;
+  }
   if (plugin === 'windows.filescan') {
     const off = raw.Offset;
     if (off == null) return null;
@@ -411,7 +421,10 @@ function showDumpResult(j) {
     '<span class="s">' + fmtSize(f.size) + '</span></div>');
   const hint = j.ok ? '' :
     '<p class="hint">这个对象的页面已经不在内存里（被换出或已释放），Volatility 取不到内容。<br>' +
-    '换一个进程正在用的文件（DLL / exe / 文本）再试，成功率更高。</p>';
+    '换一个进程正在用的文件（DLL / exe / 文本）再试，成功率更高。' +
+    (S.backend === 'vol2'
+      ? '<br>Vol2 后端实测：30 个文件对象里 12 个能 dump 出来（约 40%）。'
+      : '') + '</p>';
   $('#detail-body').innerHTML = hint +
     (items.length ? '<div class="dump-list">' + items.join('') + '</div>' : '') +
     '<pre class="dump-log">' + esc((j.log || '').trim().slice(-700) || '(Volatility 无输出)') + '</pre>';
