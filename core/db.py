@@ -144,6 +144,13 @@ class Store:
         except (TypeError, ValueError):
             return row["v"]
 
+    def reset_jobs(self) -> int:
+        """换后端（Vol3 → Vol2）时清空任务表，避免旧状态干扰。"""
+        with self.lock:
+            cur = self.conn.execute("DELETE FROM jobs")
+            self.conn.commit()
+            return cur.rowcount
+
     def reset_running(self) -> int:
         """进程重启后，库里的 running 一定是僵尸任务（原进程已死），标记为 aborted。"""
         with self.lock:
@@ -178,12 +185,21 @@ class Store:
                 self.conn.execute("UPDATE jobs SET pct=?, rows=? WHERE plugin=?", (float(pct), rows, plugin))
             self.conn.commit()
 
-    def job_end(self, plugin, status="done", rows=None, error=None):
+    def job_end(self, plugin, status="done", rows=None, error=None, tab="", label=""):
         with self.lock:
             self.conn.execute(
-                "UPDATE jobs SET status=?, ended=?, pct=100, rows=COALESCE(?, rows), error=? WHERE plugin=?",
-                (status, time.time(), rows, error, plugin))
+                "INSERT INTO jobs(plugin, tab, label, status, started, ended, pct, rows, error) "
+                "VALUES(?,?,?,?,?,?,100,?,?) "
+                "ON CONFLICT(plugin) DO UPDATE SET status=excluded.status, ended=excluded.ended, "
+                "pct=100, rows=COALESCE(excluded.rows, jobs.rows), error=excluded.error",
+                (plugin, tab, label, status, time.time(), time.time(),
+                 rows, error))
             self.conn.commit()
+
+    def job_get(self, plugin):
+        with self.lock:
+            row = self.conn.execute("SELECT * FROM jobs WHERE plugin=?", (plugin,)).fetchone()
+        return dict(row) if row else None
 
     def jobs(self):
         with self.lock:

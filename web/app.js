@@ -44,7 +44,14 @@ async function boot() {
     const meta = await api('/api/meta');
     $('#chip-image').textContent = meta.image || meta.db || '未加载';
     $('#chip-image').title = meta.image || '';
-    $('#chip-os').textContent = (meta.os || '?').toUpperCase() + (meta.fts ? ' · FTS' : ' · LIKE');
+    if (meta.backend === 'vol2') {
+  $('#chip-os').textContent = (meta.profile || 'VOL2').toUpperCase() + ' · VOL2';
+  $('#chip-os').title = '这个镜像是老内核，Volatility 3 拿不到符号表，已切换到 Volatility 2 引擎';
+} else {
+  $('#chip-os').textContent = (meta.os || '?').toUpperCase() + (meta.fts ? ' · FTS' : ' · LIKE');
+  $('#chip-os').title = '';
+}
+S.backend = meta.backend || 'vol3';
     $('#chip-rows').textContent = (meta.rows_total || 0).toLocaleString() + ' 行';
     $('#stat').textContent = meta.vol ? 'vol: ' + meta.vol : '';
   } catch (e) {
@@ -358,6 +365,7 @@ window.addEventListener('resize', () => { if (S.rows.length) renderRows(); });
 
 // ---------------- 单对象 dump ----------------
 function dumpTarget(r) {
+  if (S.backend === 'vol2') return null;   // Vol2 的 dumpfiles 用 -Q/-p，和 Vol3 不是一套，暂不支持
   const raw = r.raw || {};
   const plugin = r.plugin || '';
   if (plugin === 'windows.filescan') {

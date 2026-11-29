@@ -98,3 +98,71 @@ def tab_order(os_name: str) -> list:
     have = plugin_table(os_name)
     used = {v[0] for v in have.values()}
     return [t for t in TABS if t["id"] in used]
+
+
+# ---------------- Volatility 2.6 后端（老内核：XP / Server 2003） ----------------
+# 键 = Vol2 的真实插件名（不带 windows. 前缀），值 = (tab, 中文名, phase, 额外参数, 说明)
+# phase 1 首屏 / 2 自动接续 / 3 手动重跑
+# 实测依据：memory.img（Win2003SP1x86）上逐个跑过，括号里是耗时
+VOL2_PLUGINS = {
+    # --- 进程 ---
+    "pslist":       ("process",  "进程列表",     1, [], "活动进程链表（4.6s）"),
+    "psscan":       ("process",  "进程扫描",     2, [], "池扫描找隐藏/已退出进程（4.2s）"),
+    "cmdline":      ("process",  "命令行",       1, [], "进程命令行参数（8.9s）"),
+    "dlllist":      ("process",  "模块加载",     2, [], "每个进程加载的 DLL（7.8s）"),
+    "modules":      ("process",  "内核模块",     2, [], "已加载内核驱动模块（7.0s）"),
+    "ldrmodules":   ("process",  "模块链比对",   2, [], "PEB 三条链对比查未链接 DLL（15.0s）"),
+    "envars":       ("process",  "环境变量",     2, [], "进程环境变量（10.2s）"),
+    "getsids":      ("process",  "进程 SID",     2, [], "进程令牌里的 SID（12.6s）"),
+    "handles":      ("process",  "句柄表",       3, [], "每进程句柄，很慢（43.9s）"),
+    "psxview":      ("process",  "进程交叉视图", 3, [], "多来源对比查隐藏进程，很慢（51.5s）"),
+    # --- 网络 ---
+    "connscan":     ("network",  "连接扫描",     1, [], "池扫描 TCP 连接（2.3s）"),
+    "sockets":      ("network",  "套接字",       1, [], "进程套接字（7.6s）"),
+    # --- 服务 / 驱动 ---
+    "svcscan":      ("system",   "服务",         1, [], "服务列表与可执行路径（8.2s）"),
+    "driverscan":   ("system",   "驱动扫描",     2, [], "驱动对象池扫描（2.7s）"),
+    "modscan":      ("system",   "模块扫描",     2, [], "内核模块池扫描（3.1s）"),
+    "devicetree":   ("system",   "设备树",       2, [], "驱动对象/设备树（2.8s）"),
+    "callbacks":    ("system",   "回调函数",     2, [], "内核通知回调（19.7s）"),
+    # --- 注册表 / 凭据 ---
+    "hivelist":     ("registry", "注册表配置单元", 2, [], "内存中的 hive 列表（3.2s）"),
+    "hivescan":     ("registry", "hive 扫描",    2, [], "hive 池扫描（2.9s）"),
+    "hashdump":     ("registry", "NTLM 哈希",    2, [], "SAM 里的账号哈希（4.0s）"),
+    "cachedump":    ("registry", "缓存凭据",     2, [], "域缓存凭据（本镜像读不到）"),
+    "lsadump":      ("registry", "LSA 密钥",     2, [], "LSA secrets（本镜像读不到）"),
+    "userassist":   ("registry", "UserAssist",   2, [], "程序执行痕迹（9.5s）"),
+    "shimcache":    ("registry", "ShimCache",    2, [], "应用兼容缓存（本镜像为空）"),
+    "amcache":      ("registry", "AmCache",      2, [], "程序安装痕迹（本镜像为空）"),
+    # --- 文件 ---
+    "filescan":     ("files",    "文件对象",     2, [], "FILE_OBJECT 池扫描（7.2s）"),
+    # --- 注入 / 内核完整性 ---
+    "malfind":      ("malware",  "注入代码",     2, [], "可疑 RWX 内存段（13.5s）"),
+    "ssdt":         ("malware",  "SSDT",         2, [], "系统服务描述符表挂钩（20.3s）"),
+    "idt":          ("malware",  "IDT",          2, [], "中断描述符表（14.5s）"),
+    "gdt":          ("malware",  "GDT",          2, [], "全局描述符表（7.2s）"),
+    "apihooks":     ("malware",  "API 挂钩",     3, [], "用户态/内核态 API hook，非常慢（172s）"),
+    # --- 杂项 ---
+    "consoles":     ("misc",     "控制台历史",   2, [], "控制台命令历史（10.3s）"),
+    "notepad":      ("misc",     "记事本内容",   2, [], "记事本编辑缓冲区（8.8s）"),
+    "clipboard":    ("misc",     "剪贴板",       2, [], "剪贴板内容（本镜像为空）"),
+    "cmdscan":      ("misc",     "命令扫描",     2, [], "cmdscan 历史（本镜像为空）"),
+}
+
+# Vol2 跑不了 / JSON 渲染不支持的插件，界面上不出现，避免无谓失败
+VOL2_SKIP = {
+    "pstree": "Vol2 的 JSON 输出不支持树形结构",
+    "netscan": "Vol2 的 netscan 不支持 Win2003 profile（用 connscan/sockets 代替）",
+    "privileges": "Vol2 里该插件要求额外参数",
+    "suspiciousthreads": "Vol2 里该插件要求额外参数",
+    "connections": "Win2003 上无数据",
+}
+
+
+def vol2_table() -> dict:
+    """返回和 WIN_PLUGINS 同结构的表，JobManager 可以直接用。"""
+    return dict(VOL2_PLUGINS)
+
+
+def vol2_tab_order() -> list:
+    return [t["id"] for t in TABS]

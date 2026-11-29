@@ -11,12 +11,13 @@ from .volwrap import flatten_tree
 
 
 class JobManager:
-    def __init__(self, store, runner, os_name, max_workers: int = 4):
+    def __init__(self, store, runner, os_name, max_workers: int = 4, table=None):
         self.store = store
         self.runner = runner
         self.os_name = os_name
         self.max_workers = max_workers
-        self.table = plugin_table(os_name)
+        # table 允许外部注入（Vol2 用 core.plugins.vol2_table()）
+        self.table = table if table is not None else plugin_table(os_name)
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers,
                                                           thread_name_prefix="vol")
         self.lock = threading.Lock()
@@ -32,8 +33,12 @@ class JobManager:
                 continue
             if self.is_running(plugin):
                 continue
-            if self.store.count(plugin=plugin) > 0:
-                self.store.job_end(plugin, "done", self.store.count(plugin=plugin))
+            seen = self.store.job_get(plugin)
+            if seen is not None:
+                # 跑过就不自动再跑（失败也算跑过），手动「重跑本插件」不受影响
+                if seen["status"] != "done" and self.store.count(plugin=plugin) > 0:
+                    self.store.job_end(plugin, "done", self.store.count(plugin=plugin),
+                                       tab=tab, label=label)
                 continue
             self.start(plugin)
             started.append(plugin)

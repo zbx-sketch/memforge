@@ -166,6 +166,37 @@ extract/          dumpfiles 导出目录
 
 要换位置：`--data D:\my-data` 或复用一个现成库：`--db D:\xxx.db`。
 
+## Volatility 2 后端（老内核自动接管）
+
+Vol3 拿不到内核 PDB 时（XP / Server 2003 等），MemForge 会**自动切到 Volatility 2**：
+
+1. 先跑 `windows.info` 探符号 → 失败
+2. 跑 `imageinfo` 定 profile（`Suggested Profile(s)` + Service Pack 匹配，结果写进库，下次秒开）
+3. 用 Vol2 跑同一套标签（插件名去掉 `windows.` 前缀）
+
+界面上 `WINDOWS · FTS` 那个 chip 会变成 `WIN2003SP1X86 · VOL2`，鼠标悬停有说明。
+
+**实测（HDCTF2019 的 128MB memory.img，Win2003 SP1 x86）**：
+
+| | Vol3 | Vol2（自动切换后） |
+|---|---|---|
+| 首屏可用 | 5 分钟 0 行，33 个插件全失败 | **15 秒 15 行** |
+| 全量 | — | **90 秒 6,675 行** |
+| 分布 | — | 进程 2,396 / 注入检测 1,347 / 杂项 1,200 / 文件 1,047 / 服务驱动 614 / 注册表 42 / 网络 16 |
+
+**35 个 Vol2 插件**，按耗时分三档：
+
+- phase 1（首屏）：`pslist` `cmdline` `connscan` `sockets` `svcscan`
+- phase 2（自动接续，28 个）：`psscan` `dlllist` `modules` `ldrmodules` `envars` `getsids` `filescan` `driverscan` `modscan` `devicetree` `callbacks` `hivelist` `hivescan` `hashdump` `userassist` `malfind` `ssdt` `idt` `gdt` `consoles` `notepad` 等
+- phase 3（手动重跑，很慢）：`handles`(44s) `psxview`(52s) `apihooks`(173s)
+
+**Vol2 模式下做不到的**：
+- 单文件 `dump`（Vol2 的 `dumpfiles` 用 `-Q 物理地址`，和 Vol3 参数体系不同，界面暂未接）
+- `pstree` 树形（Vol2 的 JSON renderer 不支持树结构），用 `pslist` 的 PPID 手动推断
+- `netscan`（Vol2 不支持 Win2003 profile），已用 `connscan` + `sockets` 代替
+
+需要 `MEMFORGE_VOL2` 指向 vol2 standalone exe，或放在 `D:\tools\vol2\`。
+
 ## 老内核（XP / Server 2003 x86）怎么办
 
 Volatility 3 靠微软符号服务器上的 PDB 定位内核结构。**部分老内核的 PDB 微软从未公开**，

@@ -53,6 +53,7 @@ from core import scanner as S            # noqa: E402
 from core.db import Store                # noqa: E402
 from core.jobs import JobManager         # noqa: E402
 from core.volwrap import VolRunner       # noqa: E402
+from core.vol2 import Vol2Runner, find_vol2 as find_vol2_exe
 from core.memproc import MemProcMounter, find_exe as find_memproc  # noqa: E402
 
 _FROZEN = bool(getattr(sys, "frozen", False))
@@ -104,13 +105,54 @@ def init_state(image: str | None, db: str | None, workers: int, vol_exe: str | N
     runner = VolRunner(image, vol_exe=vol_exe) if image else None
     jobs = JobManager(store, runner, os_name, max_workers=workers) if runner else None
     STATE.update({"image": image, "db": path, "store": store, "os": os_name,
-                  "runner": runner, "jobs": jobs, "started": time.time()})
+                  "runner": runner, "jobs": jobs, "started": time.time(),
+                  "workers": workers})
     if image and not store.get_meta("image"):
         store.set_meta("image", image)
         store.set_meta("image_size", os.path.getsize(image))
         store.set_meta("started", time.strftime("%Y-%m-%d %H:%M:%S"))
 
 
+
+
+def _imageinfo_rows(text: str) -> list[dict]:
+    """把 Vol2 imageinfo 的 "Key : Value" 文本解析成一行行，塞进「概览」标签。"""
+    out = []
+    for line in (text or "").splitlines():
+        if ":" not in line:
+            continue
+        k, _, v = line.partition(":")
+        k, v = k.strip(), v.strip()
+        if not k or k.startswith("Volatility") or not v:
+            continue
+        out.append({"Variable": k, "Value": v})
+    return out
+
+
+def _try_vol2(store: Store) -> "JobManager | None":
+    """Vol3 拿不到符号时，试 Vol2 后端。成功返回新的 JobManager。"""
+    if not STATE.get("image"):
+        return None
+    try:
+        find_vol2_exe()          # 没装就直接放弃
+    except RuntimeError:
+        return None
+    try:
+        cached = store.get_meta("profile") or None
+        runner = Vol2Runner(STATE["image"], profile=cached)
+        prof = runner.detect_profile()
+        if not prof:
+            return None
+        store.set_meta("backend", "vol2")
+        store.set_meta("profile", prof)
+        rows = _imageinfo_rows(runner.imageinfo_text)
+        if rows:
+            store.replace_plugin_rows("overview", "imageinfo", rows)
+            store.job_end("imageinfo", "done", len(rows))
+        return JobManager(store, runner, "windows",
+                          STATE.get("workers", 6), table=P.vol2_table())
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _symbol_gate(jm: JobManager, store: Store) -> None:
@@ -132,6 +174,15 @@ def _symbol_gate(jm: JobManager, store: Store) -> None:
             continue
         if info.get("status") == "error":
             err = (info.get("error") or "").strip()
+            store.reset_jobs()          # 清掉 Vol3 的失败记录（换后端）
+            v2jm = _try_vol2(store)
+            if v2jm is not None:
+                STATE["jobs"] = v2jm
+                STATE["backend"] = "vol2"
+                store.set_meta("symbol_error", "")
+                v2jm.start_phase(1)
+                _auto_phase2(v2jm, store)
+                return
             store.set_meta("symbol_error", err[-900:] or "windows.info 执行失败")
             return
         # 符号可用 → 跑剩下的 phase1，再自动接 phase2
@@ -152,9 +203,11 @@ def _auto_phase2(jm: JobManager, store: Store) -> None:
             status = {j["plugin"]: j["status"] for j in store.jobs()}
             if not all(status.get(p) in ("done", "error") for p in p1):
                 continue
-            if all(status.get(p) in ("done", "error") for p in p2):
+            if all(p in status for p in p2):
                 return
-            jm.start_phase(2)
+            started = jm.start_phase(2)
+            if not started:
+                return   # 没有可跑的了，收工（避免空转）
         except Exception:  # noqa: BLE001
             return
 
@@ -180,6 +233,8 @@ def api_meta():
         "rows_total": s.count(),
         "fts": bool(getattr(s, "fts", False)),
         "vol": getattr(STATE.get("runner"), "vol", None),
+        "backend": s.get_meta("backend") or "vol3",
+        "profile": s.get_meta("profile") or "",
     }
 
 
@@ -188,7 +243,8 @@ def api_tabs():
     s = st()
     counts = {r["tab"]: r["n"] for r in s.tabs_summary()}
     jobs = {j["plugin"]: j for j in s.jobs()}
-    table = P.plugin_table(STATE.get("os") or "windows")
+    _backend = s.get_meta("backend") or "vol3"
+    table = P.vol2_table() if _backend == "vol2" else P.plugin_table(STATE.get("os") or "windows")
     out = []
     for tab in P.tab_order(STATE.get("os") or "windows"):
         plist = []
@@ -258,6 +314,8 @@ def api_jobs():
     data["rows_total"] = s.count()
     data["symbol_error"] = s.get_meta("symbol_error")
     data["os_name"] = s.get_meta("os") or "windows"
+    data["backend"] = s.get_meta("backend") or "vol3"
+    data["profile"] = s.get_meta("profile") or ""
     return data
 
 
