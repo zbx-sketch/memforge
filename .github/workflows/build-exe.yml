@@ -33,15 +33,20 @@ jobs:
       - name: Build (PyInstaller onedir)
         run: python -m PyInstaller --noconfirm --distpath dist --workpath build memforge.spec
 
-      - name: Smoke test (vol worker must run)
+      - name: Smoke test
         shell: pwsh
         run: |
           $exe = "dist/MemForge/MemForge.exe"
           if (-not (Test-Path $exe)) { throw "exe not built" }
-          & $exe --vol-worker -h 2>&1 | Select-Object -First 2
-          if ($LASTEXITCODE -ne 0) { throw "vol-worker failed" }
-          & $exe --help 2>&1 | Select-Object -First 3
-          if ($LASTEXITCODE -ne 0) { throw "app --help failed" }
+          # 注意：不要给 $exe 接 | Select-Object -First N —— 管道提前关闭会杀掉进程，退出码变非 0
+          $volOut = & $exe --vol-worker -h 2>&1
+          $volCode = $LASTEXITCODE
+          $volOut | Select-Object -First 2
+          if ($volCode -ne 0) { throw "vol-worker failed (exit $volCode)" }
+          $appOut = & $exe --help 2>&1
+          $appCode = $LASTEXITCODE
+          $appOut | Select-Object -First 3
+          if ($appCode -ne 0) { throw "app --help failed (exit $appCode)" }
 
       - name: Package
         shell: pwsh
