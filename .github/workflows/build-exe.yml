@@ -36,17 +36,20 @@ jobs:
       - name: Smoke test
         shell: pwsh
         run: |
+          # 坑：pwsh 里用 & $exe 直接调用 PyInstaller 的 onedir exe 拿不到输出、$LASTEXITCODE 为空，
+          # 管道接 Select-Object -First 还会杀掉进程。改用 Start-Process -Wait -PassThru 拿 ExitCode。
           $exe = "dist/MemForge/MemForge.exe"
           if (-not (Test-Path $exe)) { throw "exe not built" }
-          # 注意：不要给 $exe 接 | Select-Object -First N —— 管道提前关闭会杀掉进程，退出码变非 0
-          $volOut = & $exe --vol-worker -h 2>&1
-          $volCode = $LASTEXITCODE
-          $volOut | Select-Object -First 2
-          if ($volCode -ne 0) { throw "vol-worker failed (exit $volCode)" }
-          $appOut = & $exe --help 2>&1
-          $appCode = $LASTEXITCODE
-          $appOut | Select-Object -First 3
-          if ($appCode -ne 0) { throw "app --help failed (exit $appCode)" }
+
+          $p = Start-Process -FilePath $exe -ArgumentList '--vol-worker','-h' -NoNewWindow -Wait -PassThru `
+                 -RedirectStandardOutput smoke-vol.txt -RedirectStandardError smoke-vol.err.txt
+          Get-Content smoke-vol.txt -TotalCount 2
+          if ($p.ExitCode -ne 0) { throw "vol-worker failed (exit $($p.ExitCode))" }
+
+          $p2 = Start-Process -FilePath $exe -ArgumentList '--help' -NoNewWindow -Wait -PassThru `
+                  -RedirectStandardOutput smoke-help.txt -RedirectStandardError smoke-help.err.txt
+          Get-Content smoke-help.txt -TotalCount 3
+          if ($p2.ExitCode -ne 0) { throw "app --help failed (exit $($p2.ExitCode))" }
 
       - name: Package
         shell: pwsh
