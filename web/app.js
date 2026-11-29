@@ -6,7 +6,7 @@ let ROW_H = 30;
 const S = {
   tabs: [], tab: null, plugin: '', rows: [], total: 0, page: 0, size: 500,
   loading: false, filter: '', cols: [], sort: 'id', desc: false, q: '',
-  widths: {}, order: [], focus: false,
+  widths: {}, order: [], focus: false, checked: new Set(), lastKey: '',
 };
 try { S.widths = JSON.parse(localStorage.getItem('mf.widths') || '{}') || {}; } catch (e) { S.widths = {}; }
 try { S.order = JSON.parse(localStorage.getItem('mf.tabOrder') || '[]') || []; } catch (e) { S.order = []; }
@@ -184,7 +184,11 @@ function selectTab(id, force) {
 async function reload(reset) {
   if (S.loading) { S.pendingReload = { reset }; return; }
   S.loading = true;
-  if (reset) { S.rows = []; S.page = 0; $('#grid-body').scrollTop = 0; }
+  if (reset) {
+    S.rows = []; S.page = 0; $('#grid-body').scrollTop = 0;
+    const key = [S.tab || '', S.plugin || '', S.filter || '', S.q || ''].join('|');
+    if (key !== S.lastKey) { S.checked.clear(); S.lastKey = key; }
+  }
   const qs = new URLSearchParams({ size: S.size, page: S.page, sort: S.sort, desc: S.desc ? 'true' : 'false' });
   if (S.tab) qs.set('tab', S.tab);
   if (S.plugin) qs.set('plugin', S.plugin);
@@ -282,6 +286,12 @@ function autoFit(c) {
 function renderHead() {
   const head = $('#grid-head');
   head.innerHTML = '';
+  if (hasDumpables()) {
+    const h = document.createElement('div');
+    h.className = 'cell chk head';
+    h.innerHTML = '<span title="用右侧「全选」按钮批量勾选">☐</span>';
+    head.appendChild(h);
+  }
   for (const c of S.cols) {
     const d = document.createElement('div');
     d.className = 'cell sortable';
@@ -342,16 +352,30 @@ function renderRows() {
       cells += '<div class="' + cls + '" style="width:' + colWidth(c) + 'px;flex:0 0 ' + colWidth(c) + 'px">' + inner + '</div>';
     }
     const dt = dumpTarget(r);
-    out.push('<div class="row" data-id="' + r.id + '">' + cells +
+    const chk = hasDumpables()
+      ? '<div class="cell chk">' + (dt
+          ? '<input type="checkbox" class="row-check" data-id="' + r.id + '"' +
+            (S.checked.has(r.id) ? ' checked' : '') + '>'
+          : '') + '</div>'
+      : '';
+    out.push('<div class="row" data-id="' + r.id + '">' + chk + cells +
       (dt ? '<button class="row-dump" data-q="' + esc(dt.q) + '" data-label="' + esc(dt.label || '') +
             '" title="dump 这个对象的内容">⬇</button>' : '') + '</div>');
   }
   layer.innerHTML = out.join('');
-  const batchBtn = $('#btn-dump-page');
-  if (batchBtn) batchBtn.hidden = !layer.querySelector('.row-dump');
+  updateDumpBar();
   const nodes = layer.querySelectorAll('.row');
   for (const el of nodes) {
     el.onclick = () => showDetail(Number(el.dataset.id));
+    const ck = el.querySelector('.row-check');
+    if (ck) {
+      ck.onclick = (ev) => ev.stopPropagation();
+      ck.onchange = () => {
+        const id = Number(ck.dataset.id);
+        if (ck.checked) S.checked.add(id); else S.checked.delete(id);
+        updateDumpBar();
+      };
+    }
     const db = el.querySelector('.row-dump');
     if (db) {
       db.onclick = (ev) => {
@@ -418,30 +442,119 @@ async function doDump(t, btn) {
   }
 }
 
+function dumpableRows() {
+  return S.rows.filter((r) => dumpTarget(r));
+}
+
+function hasDumpables() {
+  return dumpableRows().length > 0;
+}
+
+function updateDumpBar() {
+  const btn = $('#btn-dump-page');
+  const allBtn = $('#btn-check-all');
+  if (!btn || !allBtn) return;
+  const pool = dumpableRows();
+  const show = pool.length > 0;
+  allBtn.hidden = !show;
+  btn.hidden = !show;
+  const n = S.checked.size;
+  btn.disabled = n === 0;
+  btn.textContent = n ? '开始 dump (' + n + ')' : '开始 dump';
+  const allChecked = pool.length > 0 && pool.every((r) => S.checked.has(r.id));
+  allBtn.textContent = allChecked ? '取消全选' : '全选';
+}
+
+async function fetchAllRows() {
+  const qs = new URLSearchParams({ size: 2000, page: 0, sort: S.sort, desc: S.desc ? 'true' : 'false' });
+  if (S.tab) qs.set('tab', S.tab);
+  if (S.plugin) qs.set('plugin', S.plugin);
+  if (S.filter) qs.set('q', S.filter);
+  const first = await api('/api/rows?' + qs.toString());
+  let rows = first.rows;
+  let page = 1;
+  while (rows.length < first.total && page < 30) {
+    qs.set('page', String(page));
+    const d = await api('/api/rows?' + qs.toString());
+    if (!d.rows.length) break;
+    rows = rows.concat(d.rows);
+    page += 1;
+  }
+  return { rows, total: first.total };
+}
+
+async function toggleAllChecked() {
+  const allBtn = $('#btn-check-all');
+  const pool = dumpableRows();
+  const allChecked = pool.length > 0 && pool.every((r) => S.checked.has(r.id));
+  if (allChecked && S.rows.length >= S.total) {
+    for (const r of pool) S.checked.delete(r.id);
+    renderRows();
+    updateDumpBar();
+    return;
+  }
+  // 还没加载完就先全部拉进来，否则「全选」只勾得到第一页
+  if (S.rows.length < S.total) {
+    const old = allBtn.textContent;
+    allBtn.disabled = true;
+    allBtn.textContent = '加载中…';
+    try {
+      const d = await fetchAllRows();
+      S.rows = d.rows;
+      S.total = d.total;
+      S.cols = buildCols(S.rows);
+      renderHead();
+      renderRows();
+    } catch (e) {
+      alert('加载全部行失败：' + e.message);
+      allBtn.textContent = old;
+      allBtn.disabled = false;
+      return;
+    } finally {
+      allBtn.disabled = false;
+    }
+  }
+  for (const r of dumpableRows()) S.checked.add(r.id);
+  renderRows();
+  updateDumpBar();
+}
+
 async function doBatchDump() {
   const seen = new Set();
   const addrs = [];
   for (const r of S.rows) {
+    if (!S.checked.has(r.id)) continue;
     const t = dumpTarget(r);
     if (!t) continue;
     const m = /physaddr=(0x[0-9a-f]+)/i.exec(t.q);
     if (!m || seen.has(m[1])) continue;
     seen.add(m[1]);
     addrs.push(m[1]);
-    if (addrs.length >= 200) break;
   }
-  if (!addrs.length) { alert('当前列表里没有能按物理地址 dump 的对象'); return; }
+  if (!addrs.length) { alert('还没有勾选任何可 dump 的对象'); return; }
   const btn = $('#btn-dump-page');
   const old = btn.textContent;
   btn.disabled = true;
-  btn.textContent = 'dump 中…(' + addrs.length + ')';
+  const BATCH = 200;
+  const files = [];
   try {
-    const res = await fetch('/api/dumpfile?physaddrs=' + encodeURIComponent(addrs.join(',')) +
-                            '&label=' + encodeURIComponent('批量 ' + addrs.length + ' 个对象'),
-                            { method: 'POST' });
-    const j = await res.json();
-    if (!res.ok) throw new Error(j.detail || ('HTTP ' + res.status));
-    showDumpResult(j);
+    for (let i = 0; i < addrs.length; i += BATCH) {
+      const chunk = addrs.slice(i, i + BATCH);
+      btn.textContent = 'dump 中… ' + (i + chunk.length) + '/' + addrs.length;
+      const res = await fetch('/api/dumpfile?physaddrs=' + encodeURIComponent(chunk.join(',')) +
+                              '&label=' + encodeURIComponent('批量 ' + addrs.length + ' 个对象'),
+                              { method: 'POST' });
+      const j = await res.json();
+      if (!res.ok) throw new Error(j.detail || ('HTTP ' + res.status));
+      files.push(...(j.files || []));
+    }
+    showDumpResult({
+      ok: files.length > 0,
+      count: files.length,
+      files,
+      target: '批量 ' + addrs.length + ' 个对象',
+      log: '共提交 ' + addrs.length + ' 个物理地址，分 ' + Math.ceil(addrs.length / BATCH) + ' 批',
+    });
   } catch (e) {
     alert('批量 dump 失败：' + e.message);
   } finally {
@@ -481,6 +594,7 @@ async function showDetail(id) {
 }
 $('#detail-close').onclick = () => $('#detail').close();
 $('#btn-dump-page').onclick = doBatchDump;
+$('#btn-check-all').onclick = toggleAllChecked;
 
 $('#q').addEventListener('keydown', async (ev) => {
   if (ev.key !== 'Enter') return;
