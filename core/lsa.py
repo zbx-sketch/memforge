@@ -19,6 +19,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import time
 
 MEMPROCFS_CANDIDATES = [
@@ -28,6 +29,21 @@ MEMPROCFS_CANDIDATES = [
     r"C:\Tools\MemProcFS\MemProcFS.exe",
     r"C:\Tools\MemProcFS\MemProcFS.exe",
 ]
+
+
+def _clean_env() -> dict:
+    """给外部程序（MemProcFS）用的干净环境。
+
+    打包成 exe 后 PyInstaller 会往环境里塞 PYTHONHOME / PYTHONPATH / _MEIPASS*，
+    MemProcFS 内嵌的 Python 会照单全收，然后 Fatal error: Failed to import encodings module。
+    源码模式没有这些变量，所以只有打包后才复现 —— 这个坑很容易漏。
+    """
+    e = dict(os.environ)
+    for k in list(e):
+        ku = k.upper()
+        if ku.startswith("PYTHON") or ku in ("_MEIPASS", "_MEIPASS2", "__PYVENV_LAUNCHER__"):
+            e.pop(k, None)
+    return e
 
 
 def find_memprocfs() -> str | None:
@@ -69,9 +85,13 @@ def modules_from_dlllist(image: str, pid: int) -> list[tuple[int, int, str]]:
     vol = find_vol()
     if not vol:
         return []
+    cmd = [vol]
+    if getattr(sys, "frozen", False):
+        # 打包后 exe 自身充当 Vol3 引擎，必须走 --vol-worker 分支
+        cmd.append("--vol-worker")
+    cmd += ["-q", "-f", image, "windows.dlllist", "--pid", str(pid)]
     try:
-        r = subprocess.run([vol, "-q", "-f", image, "windows.dlllist", "--pid", str(pid)],
-                           capture_output=True, timeout=300)
+        r = subprocess.run(cmd, capture_output=True, timeout=300)
     except (OSError, subprocess.TimeoutExpired):
         return []
     text = (r.stdout or b"").decode("utf-8", "replace")
@@ -274,27 +294,24 @@ def extract(image_path: str, pid: int, workdir: str, modules: list[tuple[int, in
             return {"ok": False,
                     "error": "拿不到 lsass 的模块列表（windows.dlllist 失败或为空）；"
                              "没有 ModuleList 的 minidump 会让 pypykatz 解析崩"}
-    drive = _free_drive()
-    mount = drive + "\\"
-    log_path = os.path.join(workdir, "memprocfs.log")
+
+    # 用项目里的 MemProcMounter：它已经处理了 -disable-python（打包环境下
+    # MemProcFS 的 Python 插件会链到错误解释器，报 encodings 后不再挂载）、
+    # 白名单环境变量、cwd 与盘符挑选。自己 Popen 必踩这些坑。
+    from core.memproc import MemProcMounter
     step("挂载内存镜像", 5)
-    with open(log_path, "wb") as logf:
-        proc = subprocess.Popen([memprocfs, "-device", image_path, "-forensic", "0", "-mount", drive],
-                                stdout=logf, stderr=logf, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    mounter = MemProcMounter(image_path)
+    st = mounter.start(wait=150)
+    if not st.get("ok"):
+        return {"ok": False, "error": "MemProcFS 挂载失败：%s" % st.get("error"),
+                "stage": "mount", "log": mounter.status().get("log_tail", "")}
     try:
-        pid_dir = os.path.join(mount, "pid", str(pid))
-        if not _wait_dir(pid_dir, timeout=120):
-            tail = ""
-            try:
-                with open(log_path, "r", errors="replace") as fh:
-                    tail = fh.read()[-400:]
-            except OSError:
-                pass
-            return {"ok": False, "error": "MemProcFS 挂载超时（%.0fs）%s" % (120, ("：" + tail) if tail else ""),
-                    "stage": "mount"}
+        drive = st.get("drive") or "Q:"
+        pid_dir = os.path.join(drive + "\\", "pid", str(pid))
         vmemd = os.path.join(pid_dir, "vmemd")
-        if not _wait_dir(vmemd, timeout=30):
-            return {"ok": False, "error": "进程 %d 没有 vmemd 目录" % pid, "stage": "vmemd"}
+        if not _wait_dir(vmemd, timeout=40):
+            return {"ok": False, "error": "进程 %d 没有 vmemd 目录（挂载点 %s）" % (pid, drive),
+                    "stage": "vmemd", "log": mounter.status().get("log_tail", "")}
 
         step("读取进程内存段", 25)
         segs = _segments_from_vmemd(vmemd)
@@ -323,11 +340,6 @@ def extract(image_path: str, pid: int, workdir: str, modules: list[tuple[int, in
         }
     finally:
         try:
-            proc.terminate()
-            proc.wait(timeout=15)
+            mounter.stop()
         except Exception:  # noqa: BLE001
-            try:
-                subprocess.run(["taskkill", "/F", "/PID", str(proc.pid)],
-                               capture_output=True, timeout=20)
-            except Exception:  # noqa: BLE001
-                pass
+            pass

@@ -2,15 +2,46 @@
 from PyInstaller.utils.hooks import collect_submodules, collect_data_files
 
 hidden = []
-for pkg in ("volatility3", "fastapi", "uvicorn", "starlette", "pydantic", "anyio"):
+for pkg in ("volatility3", "fastapi", "uvicorn", "starlette", "pydantic", "anyio",
+            # lsass 凭据提取：pypykatz 及其依赖链（实测 import 会用到的第三方顶层模块）
+            "pypykatz", "minikerberos", "minidump", "asn1crypto", "winacl",
+            "unicrypto", "aiowinreg"):
     try:
         hidden += collect_submodules(pkg)
     except Exception:
         pass
 
+# collect_submodules 内部要 import 每个子模块，unicrypto.backends.pycryptodomex 有循环 import
+# 会抛 AttributeError，导致整包被跳过 → 运行时 ModuleNotFoundError。改用 walk_packages 枚举文件系统。
+import pkgutil as _pkgutil
+import importlib as _importlib
+
+
+def _walk_modules(pkgname):
+    try:
+        pkg = _importlib.import_module(pkgname)
+    except Exception:
+        return []
+    out = []
+    for info in _pkgutil.walk_packages(getattr(pkg, "__path__", []), pkgname + "."):
+        out.append(info.name)
+    return out
+
+
+for _p in ("unicrypto", "winacl", "minidump", "pypykatz", "minikerberos", "aiowinreg"):
+    hidden += _walk_modules(_p)
+
+# pypykatz 有运行时数据文件（模板 / json），编进 PYZ 后读不到，得按数据带上
+for pkg in ("pypykatz", "minikerberos", "minidump", "winacl", "unicrypto"):
+    try:
+        datas_pkgs = collect_data_files(pkg)
+    except Exception:
+        datas_pkgs = []
+    globals().setdefault("_extra_datas", []).extend(datas_pkgs)
+
 import os as _os
 
-datas = [("web", "web")]
+datas = [("web", "web")] + globals().get("_extra_datas", [])
 # 想一起打包 MemProcFS（注意 AGPL 分发义务）：设 MEMPROCFS_DIR 指向它的安装目录
 _mp = _os.environ.get("MEMPROCFS_DIR", "")
 if _mp and _os.path.isdir(_mp):

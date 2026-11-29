@@ -311,6 +311,18 @@ WIN-HATSULLQMF0\taqi7   明文 anxinqi   NT 7f21caca5685f10d9e849cc84c340528
 产出的 minidump 落在 `%LOCALAPPDATA%\MemForge\extract\lsass-<时间戳>\lsass-<pid>.dmp`，
 也可以自己拿去喂 mimikatz：`sekurlsa::minidump <文件>`。
 
+### 打包进 exe 时踩的三个坑
+
+三个都只在 **frozen（PyInstaller）** 环境下复现，源码模式完全正常：
+
+| 坑 | 现象 | 根因与修法 |
+|---|---|---|
+| MemProcFS 挂不起 | `Fatal Python error: Failed to import encodings module`，挂载 120 s 超时 | MemProcFS 会去链外部 Python 跑插件；打包环境里它找到的解释器不完整就直接退出。修法 = 加 **`-disable-python`**（我们只用它的文件系统视图）+ 白名单环境变量 + `cwd` 指到 MemProcFS 目录。复用了 `core/memproc.py` 的 `MemProcMounter`，三个都处理好了 |
+| `unicrypto.backends.pycryptodomex` 缺失 | `ModuleNotFoundError` | PyInstaller 的 `collect_submodules` **要靠 import** 枚举，这个包有循环 import 会抛异常 → **整包被跳过**。改用 `pkgutil.walk_packages`（只看文件系统，不 import） |
+| 模块列表为空 → pypykatz 崩 | `AttributeError: 'NoneType' object has no attribute 'modules'` | 打包后 `find_vol()` 返回的是 **MemForge.exe 自己**，调它必须加 **`--vol-worker`**，否则 dlllist 跑不起来、ModuleList 为空 |
+
+打包体积：解压后 **60 MB**（pypykatz + minikerberos + minidump + unicrypto + winacl 约占 15 MB）。
+
 ### 限制
 
 - **Win8.1 之后 wdigest 默认不再缓存明文**（需注册表 `UseLogonCredential=1`），那时只有 MSV 哈希
