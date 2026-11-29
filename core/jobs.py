@@ -86,7 +86,7 @@ class JobManager:
         jobs = self.store.jobs()
         total = len(self.table)
         done = sum(1 for j in jobs if j["status"] == "done")
-        errors = [j["plugin"] for j in jobs if j["status"] == "error"]
+        errors = [j["plugin"] for j in jobs if j["status"] in ("error", "aborted")]
         pending = [p for p in self.table if p not in {j["plugin"] for j in jobs}]
         return {
             "os": self.os_name,

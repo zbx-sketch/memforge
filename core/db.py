@@ -144,6 +144,15 @@ class Store:
         except (TypeError, ValueError):
             return row["v"]
 
+    def reset_running(self) -> int:
+        """进程重启后，库里的 running 一定是僵尸任务（原进程已死），标记为 aborted。"""
+        with self.lock:
+            cur = self.conn.execute(
+                "UPDATE jobs SET status='aborted', error='进程重启，任务已中断' "
+                "WHERE status='running'")
+            self.conn.commit()
+            return cur.rowcount
+
     def job_start(self, plugin, tab, label=""):
         with self.lock:
             self.conn.execute(

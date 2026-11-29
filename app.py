@@ -99,6 +99,7 @@ def init_state(image: str | None, db: str | None, workers: int, vol_exe: str | N
             raise SystemExit("镜像不存在：%s" % image)
         path = db_path_for(image)
     store = Store(path)
+    store.reset_running()      # 清掉上次进程遗留的 running（僵尸任务）
     os_name = store.get_meta("os") or "windows"
     runner = VolRunner(image, vol_exe=vol_exe) if image else None
     jobs = JobManager(store, runner, os_name, max_workers=workers) if runner else None
@@ -110,6 +111,33 @@ def init_state(image: str | None, db: str | None, workers: int, vol_exe: str | N
         store.set_meta("started", time.strftime("%Y-%m-%d %H:%M:%S"))
 
 
+
+
+def _symbol_gate(jm: JobManager, store: Store) -> None:
+    """先只跑 windows.info。
+
+    Volatility 3 依赖微软符号服务器上的 PDB；老内核（XP / 2003 / 部分 SP）
+    的 PDB 微软根本没公开，这时每个插件都会白跑一遍 PDB 扫描 + 下载失败。
+    先拿 info 探一次，失败就停在这里，别让 30 多个插件挨个超时。
+    """
+    import time as _t
+    while True:
+        _t.sleep(2)
+        try:
+            jobs = {j["plugin"]: j for j in store.jobs()}
+        except Exception:  # noqa: BLE001
+            return
+        info = jobs.get("windows.info")
+        if not info or info.get("status") == "running":
+            continue
+        if info.get("status") == "error":
+            err = (info.get("error") or "").strip()
+            store.set_meta("symbol_error", err[-900:] or "windows.info 执行失败")
+            return
+        # 符号可用 → 跑剩下的 phase1，再自动接 phase2
+        jm.start_phase(1)
+        _auto_phase2(jm, store)
+        return
 
 
 def _auto_phase2(jm: JobManager, store: Store) -> None:
@@ -228,6 +256,8 @@ def api_jobs():
     jm = STATE.get("jobs")
     data = jm.status() if jm else {"jobs": s.jobs(), "running": []}
     data["rows_total"] = s.count()
+    data["symbol_error"] = s.get_meta("symbol_error")
+    data["os_name"] = s.get_meta("os") or "windows"
     return data
 
 
@@ -558,7 +588,7 @@ def main() -> None:
     ap.add_argument("--db", help="复用已解析的 .db（可省略 --image）")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--workers", type=int, default=4, help="并发跑 Vol3 插件的进程数")
+    ap.add_argument("--workers", type=int, default=6, help="并发跑 Vol3 插件的进程数")
     ap.add_argument("--vol", default=None, help="vol.exe 路径（默认自动探测）")
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--autostart", type=int, default=1, help="启动后自动跑 phase1；0=不跑")
@@ -579,9 +609,10 @@ def main() -> None:
         EXTRACT = os.path.join(args.data, "extract")
     init_state(image, args.db, args.workers, args.vol)
     if args.autostart and STATE.get("jobs"):
-        STATE["jobs"].start_phase(1)
-        threading.Thread(target=_auto_phase2, args=(STATE["jobs"], STATE["store"]),
-                         daemon=True, name="auto-phase2").start()
+        # 先单个跑 info 探符号，成功后才铺开 phase1（见 _symbol_gate）
+        STATE["jobs"].start("windows.info")
+        threading.Thread(target=_symbol_gate, args=(STATE["jobs"], STATE["store"]),
+                         daemon=True, name="symbol-gate").start()
 
     import uvicorn
     url = f"http://{args.host}:{args.port}/"

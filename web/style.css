@@ -234,3 +234,16 @@ body.focus .row .cell { line-height: 24px; }
 .subbar input[type="text"], .subbar input:not([type]) { min-width: 120px; }
 .subbar select { flex: 0 0 auto; }
 .subbar #stat, .subbar .stat { white-space: nowrap; flex: 0 0 auto; }
+
+/* ---- 顶部告警横幅 ---- */
+.banner {
+  margin: 0; padding: 11px 18px; font-size: 13px; line-height: 1.7;
+  background: #3a2318; color: #f0c9a8; border-bottom: 1px solid #6b3d24;
+}
+.banner b { color: #ffb37a; }
+.banner code {
+  background: #241610; padding: 1px 6px; border-radius: 3px;
+  color: #ffd9b8; font-family: Consolas, monospace;
+}
+.banner .x { float: right; cursor: pointer; color: #c08a63; margin-left: 12px; }
+.banner .x:hover { color: #ffd9b8; }

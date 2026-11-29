@@ -166,6 +166,32 @@ extract/          dumpfiles 导出目录
 
 要换位置：`--data D:\my-data` 或复用一个现成库：`--db D:\xxx.db`。
 
+## 老内核（XP / Server 2003 x86）怎么办
+
+Volatility 3 靠微软符号服务器上的 PDB 定位内核结构。**部分老内核的 PDB 微软从未公开**，
+这时 Vol3 会报：
+
+```
+WARNING volatility3.framework.symbols.windows.pdbutil: Symbol file could not be downloaded
+Unable to validate the plugin requirements: ['plugins.Info.kernel.symbol_table_name']
+```
+
+MemForge 现在会**先只跑 windows.info 探一次符号**，失败就立刻停止（几秒内），
+并在页面顶部写明原因，不会让 30 多个插件挨个白跑。
+
+这类镜像请改用 **Volatility 2**（本仓库不驱动 vol2，只是给你命令）：
+
+```bat
+:: 1. 先定 profile
+volatility_2.6_win64_standalone.exe -f memory.img imageinfo
+
+:: 2. 用 imageinfo 给的 profile 跑插件
+volatility_2.6_win64_standalone.exe -f memory.img --profile=Win2003SP1x86 pslist
+volatility_2.6_win64_standalone.exe -f memory.img --profile=Win2003SP1x86 filescan
+```
+
+实测（HDCTF2019 的 128MB memory.img，Win2003 x86）：pslist 6.1 秒 / filescan 6.0 秒。
+
 ## 已知限制
 
 - `windows.timeliner` 默认不跑（2GB 镜像可能 10 分钟以上），需要时在「杂项时间线」里手动重跑

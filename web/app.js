@@ -96,6 +96,21 @@ function renderTabs() {
   }
 }
 
+function showSymbolError(err) {
+  const el = $('#banner');
+  if (!err) { el.hidden = true; return; }
+  const first = (err.split('\n').filter((l) => l.trim()).slice(-2)[0] || '').slice(0, 200);
+  el.innerHTML =
+    '<span class="x" onclick="document.getElementById(\'banner\').hidden=true">✕</span>' +
+    '<b>⚠ 符号表不可用 —— Volatility 3 解析不了这个镜像</b><br>' +
+    '微软符号服务器上找不到这个内核版本的 PDB，Vol3 每个插件都会重复扫描并失败，所以已停止后续插件。<br>' +
+    '老内核（Windows XP / Server 2003 x86 等）请改用 <b>Volatility 2</b>：' +
+    '<code>volatility_2.6_win64_standalone.exe -f &lt;镜像&gt; imageinfo</code> ' +
+    '拿 profile 后 <code>--profile=Win2003SP1x86 pslist</code>。<br>' +
+    '<span style="opacity:.75">Vol3 原始信息：' + esc(first) + '</span>';
+  el.hidden = false;
+}
+
 function curTab() { return S.tabs.find((t) => t.id === S.tab); }
 
 function reorderTab(fromId, toId) {
@@ -467,6 +482,7 @@ $('#btn-deep').onclick = async () => {
 async function poll() {
   let d;
   try { d = await api('/api/jobs'); } catch (e) { return; }
+  if (d.symbol_error !== undefined) showSymbolError(d.symbol_error);
   const meta = await api('/api/meta').catch(() => null);
   if (meta) $('#chip-rows').textContent = (meta.rows_total || 0).toLocaleString() + ' 行';
 
@@ -477,7 +493,7 @@ async function poll() {
   else if (d.done_count) parts.push('<span class="ok">解析完成</span> ' + d.done_count + '/' + d.total_plugins);
   else parts.push('空闲');
   if (errs.length) parts.push('<span class="err">失败 ' + errs.length + '</span>');
-  if (d.pending && d.pending.length) parts.push('待跑 ' + d.pending.length);
+  if (d.pending && d.pending.length && !d.symbol_error) parts.push('待跑 ' + d.pending.length);
   const deep = (d.jobs || []).find((j) => j.plugin === 'deepsearch');
   if (deep && deep.status === 'running') parts.push('<span style="color:var(--warn)">深挖 ' + Math.round(deep.pct) + '%</span>');
   if (deep && deep.status === 'done' && deep.rows) parts.push('<span class="ok">深挖命中 ' + deep.rows + '</span>');
