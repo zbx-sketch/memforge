@@ -217,7 +217,7 @@ function buildCols(rows) {
   for (const r of rows.slice(0, 400)) {
     const o = r.raw || {};
     for (const k of Object.keys(o)) {
-      if (k.indexOf('__') === 0) continue;
+      if (k.indexOf('__') === 0 || k === '_depth') continue;
       score.set(k, (score.get(k) || 0) + 1);
     }
   }
@@ -237,6 +237,7 @@ function defWidth(c) {
   if (c === 'PID' || c === 'PPID') return 78;
   if (/Time|Created|updated/i.test(c)) return 186;
   if (/Offset|Address|Addr/i.test(c)) return 150;
+  if (c === 'Name' || c === 'ImageFileName') return 220;   // 树形缩进后要留出空间
   if (c === 'Variable') return 240;
   if (c === 'Value' || c === 'Args' || c === 'CmdLine' || c === 'Path') return 420;
   return 168;
@@ -329,11 +330,14 @@ function renderRows() {
     let cells = '';
     for (const c of S.cols) {
       let v = num(o[c]);
-      const isTree = (c === 'ImageFileName' && o._depth > 0);
-      if (isTree) v = '   '.repeat(Math.max(0, o._depth - 1)) + '├─ ' + v;
+      const isTree = ((c === 'ImageFileName' || c === 'Name') && o._depth > 0);
       const cls = 'cell' + (c === 'PID' ? ' num' : '') + (isTree ? ' tree' : '') +
         (/Offset|Addr/i.test(c) ? ' dim' : '');
       let inner = esc(clip(v, 220));
+      if (isTree) {
+        inner = '&nbsp;&nbsp;&nbsp;'.repeat(Math.max(0, o._depth - 1)) +
+                (o._depth > 1 ? '├─ ' : '') + inner;
+      }
       if (kw) inner = hl(inner, kw);
       cells += '<div class="' + cls + '" style="width:' + colWidth(c) + 'px;flex:0 0 ' + colWidth(c) + 'px">' + inner + '</div>';
     }

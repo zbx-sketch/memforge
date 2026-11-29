@@ -51,7 +51,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from core import plugins as P            # noqa: E402
 from core import scanner as S            # noqa: E402
 from core.db import Store                # noqa: E402
-from core.jobs import JobManager         # noqa: E402
+from core.jobs import JobManager, build_tree  # noqa: E402
 from core.volwrap import VolRunner       # noqa: E402
 from core.vol2 import Vol2Runner, find_vol2 as find_vol2_exe
 from core.memproc import MemProcMounter, find_exe as find_memproc  # noqa: E402
@@ -129,6 +129,30 @@ def _imageinfo_rows(text: str) -> list[dict]:
     return out
 
 
+def _ensure_tree(store: Store) -> None:
+    """复用一个已有库时：pslist 有数据但没有 pstree，就现算一份（Vol2 后端专用）。"""
+    try:
+        if store.count(plugin="pstree") > 0 or store.count(plugin="pslist") == 0:
+            return
+        rows, _ = store.rows(None, "pslist", 0, 5000, None, "id", False)
+        parsed = []
+        for r in rows:
+            raw = r.get("raw")
+            if isinstance(raw, str):
+                try:
+                    raw = json.loads(raw)
+                except (TypeError, ValueError):
+                    raw = {}
+            if isinstance(raw, dict) and raw:
+                parsed.append(raw)
+        tree = build_tree(parsed)
+        if tree:
+            n = store.replace_plugin_rows("process", "pstree", tree)
+            store.job_end("pstree", "done", n, tab="process", label="进程树")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _try_vol2(store: Store) -> "JobManager | None":
     """Vol3 拿不到符号时，试 Vol2 后端。成功返回新的 JobManager。"""
     if not STATE.get("image"):
@@ -149,6 +173,7 @@ def _try_vol2(store: Store) -> "JobManager | None":
         if rows:
             store.replace_plugin_rows("overview", "imageinfo", rows)
             store.job_end("imageinfo", "done", len(rows))
+        _ensure_tree(store)
         return JobManager(store, runner, "windows",
                           STATE.get("workers", 6), table=P.vol2_table())
     except Exception:  # noqa: BLE001

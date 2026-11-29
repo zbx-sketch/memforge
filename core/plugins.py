@@ -107,6 +107,7 @@ def tab_order(os_name: str) -> list:
 VOL2_PLUGINS = {
     # --- 进程 ---
     "pslist":       ("process",  "进程列表",     1, [], "活动进程链表（4.6s）"),
+    "pstree":       ("process",  "进程树",       0, [], "由 pslist 的 PID/PPID 重建（不单独跑）"),
     "psscan":       ("process",  "进程扫描",     2, [], "池扫描找隐藏/已退出进程（4.2s）"),
     "cmdline":      ("process",  "命令行",       1, [], "进程命令行参数（8.9s）"),
     "dlllist":      ("process",  "模块加载",     2, [], "每个进程加载的 DLL（7.8s）"),
@@ -151,7 +152,6 @@ VOL2_PLUGINS = {
 
 # Vol2 跑不了 / JSON 渲染不支持的插件，界面上不出现，避免无谓失败
 VOL2_SKIP = {
-    "pstree": "Vol2 的 JSON 输出不支持树形结构",
     "netscan": "Vol2 的 netscan 不支持 Win2003 profile（用 connscan/sockets 代替）",
     "privileges": "Vol2 里该插件要求额外参数",
     "suspiciousthreads": "Vol2 里该插件要求额外参数",

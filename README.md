@@ -198,8 +198,24 @@ Vol3 拿不到内核 PDB 时（XP / Server 2003 等），MemForge 会**自动切
 成功率比 Vol3 低是 Vol2 的机制决定的——它只能拿到还在缓存里的 section，
 换一个进程正在跑的文件（DLL/exe）成功率明显更高。
 
+**进程树是现算的**：Vol2 的 `pstree` 不支持 JSON 输出，
+所以在 `pslist` 跑完后用 **PID / PPID 重建**一份（`core/jobs.py: build_tree`），
+存成独立插件 `pstree`，界面上「进程」标签的插件下拉里选「进程树」即可，
+Name 列按层级缩进显示：
+
+```
+System
+  ├─ smss.exe
+     ├─ csrss.exe
+     ├─ winlogon.exe
+        ├─ services.exe
+           ├─ svchost.exe
+              ├─ wmiprvse.exe
+```
+
+孤儿进程（PPID 指向不存在的进程）会被当成根节点平铺，环引用有 `seen` 保护不会死循环。
+
 **Vol2 模式下做不到的**：
-- `pstree` 树形（Vol2 的 JSON renderer 不支持树结构），用 `pslist` 的 PPID 手动推断
 - `netscan`（Vol2 不支持 Win2003 profile），已用 `connscan` + `sockets` 代替
 
 需要 `MEMFORGE_VOL2` 指向 vol2 standalone exe，或放在 `D:\tools\vol2\`。
