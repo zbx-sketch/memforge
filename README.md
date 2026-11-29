@@ -20,8 +20,7 @@ Windows 与 Linux 镜像都支持（Windows 走 Volatility3 `windows.*` 全套�
 | [MemProcFS](https://github.com/ufrisk/MemProcFS) | 5.x | 可选，文件系统视图用；需配 [Dokan 2.x](https://github.com/dokan-dev/dokany) |
 | fastapi / uvicorn | 最新 | `pip install fastapi uvicorn` |
 
-```bat
-pip install volatility3 fastapi uvicorn
+undefined
 set MEMFORGE_MEMPROCFS=D:\tools\MemProcFS\MemProcFS.exe   :: 可选
 python app.py --image "C:\path\Target.vmem"
 ```

@@ -1,0 +1,4 @@
+# 运行 MemForge 需要（打包时另加 pyinstaller）
+volatility3>=2.20
+fastapi>=0.110
+uvicorn>=0.27
