@@ -112,6 +112,32 @@ python app.py --db data\Target.vmem-2.00GB.db
    会把这个链带歪。`core/memproc.py:_clean_env()` 只放行 SYSTEMROOT/PATH/TEMP 等十几项。
 3. 不要用 `-forensic 1`：NTFS MFT + timeline 扫描，2GB 镜像 40 分钟都跑不完。
 
+## 批量 dump
+
+「文件」标签的副栏有一个 **批量 dump** 按钮（只有当前列表里存在可 dump 的行时才出现）。
+
+它把**当前已加载行**的物理地址去重后一次性提交（上限 200 个）：
+
+```bat
+# Vol2
+vol2 dumpfiles -Q 0x91600,0x93360,0x12f228,... -D <目录> -n
+# Vol3
+vol --physaddr 0x71e2bb0 0x71e5810 ... windows.dumpfiles
+```
+
+实测（HDCTF2019 memory.img，Vol2）：
+
+| 地址数 | 耗时 | 产出 | 总量 |
+|---|---|---|---|
+| 30 | 3.3 s | 12 个 | ~1.5 MB |
+| 40 | 6.1 s | 19 个 | ~2 MB |
+| **200** | **11.8 s** | **89 个** | **32.6 MB** |
+
+成功率 40–47%，符合 Vol2 `dumpfiles` 的机制上限（只能拿到还缓存着的 section）。
+
+产物落在 `%LOCALAPPDATA%\MemForge\extract\dump-<时间戳>\`，**会累积**——
+200 个地址一次就是 30 MB 量级，跑多了记得清。
+
 ## 单文件 dump
 
 「文件」标签每行右端有 **⬇** 按钮，点一下就把该文件对象的内容恢复出来。
@@ -165,6 +191,23 @@ extract/          dumpfiles 导出目录
 这样重新打包、换目录、升级 exe 都不会丢已经解析好的库——打开就秒进，不用重跑。
 
 要换位置：`--data D:\my-data` 或复用一个现成库：`--db D:\xxx.db`。
+
+## 网络视图（Vol2 后端）
+
+Vol2 的 `netscan` 不支持 Win2003 profile，所以网络标签靠三个插件拼起来：
+
+| 插件 | 来源 | 本镜像实测 |
+|---|---|---|
+| `sockets` | 进程句柄里的套接字 | 14 行（7.6s） |
+| `sockscan` | 套接字对象池扫描（能捞到没挂在进程上的） | 16 行（6.8s） |
+| `connscan` | TCP 连接池扫描 | 2 行（2.3s） |
+
+合计 **32 行**。另外 `connections` 在这个镜像上返回空（26.6s），`connscan2` / `sockstat` /
+`netstat` 在 Vol2 里根本不存在（报 "You must specify something to do"）。
+
+**所有只有 PID 的行都会自动补一列 `Process`**（从 pslist 按 PID 关联），网络 / 注入检测 /
+杂项标签都受益——不用再自己去进程表里对 PID。这个补充只在 API 返回时拼，不写库，
+所以不影响搜索索引与分页一致性。
 
 ## Volatility 2 后端（老内核自动接管）
 

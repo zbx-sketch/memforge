@@ -213,7 +213,10 @@ body.focus .row .cell { line-height: 24px; }
 .row-dump:disabled { opacity: .5; cursor: default; }
 
 /* ---- dump 结果列表 ---- */
-.dump-list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 12px; }
+.dump-list {
+  display: flex; flex-direction: column; gap: 6px; margin: 8px 0 12px;
+  max-height: 46vh; overflow-y: auto; padding-right: 4px;
+}
 .dump-item {
   display: flex; align-items: center; gap: 10px;
   padding: 7px 10px; background: #131c26; border: 1px solid var(--line); border-radius: 5px;

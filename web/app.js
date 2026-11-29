@@ -347,6 +347,8 @@ function renderRows() {
             '" title="dump 这个对象的内容">⬇</button>' : '') + '</div>');
   }
   layer.innerHTML = out.join('');
+  const batchBtn = $('#btn-dump-page');
+  if (batchBtn) batchBtn.hidden = !layer.querySelector('.row-dump');
   const nodes = layer.querySelectorAll('.row');
   for (const el of nodes) {
     el.onclick = () => showDetail(Number(el.dataset.id));
@@ -416,12 +418,44 @@ async function doDump(t, btn) {
   }
 }
 
+async function doBatchDump() {
+  const seen = new Set();
+  const addrs = [];
+  for (const r of S.rows) {
+    const t = dumpTarget(r);
+    if (!t) continue;
+    const m = /physaddr=(0x[0-9a-f]+)/i.exec(t.q);
+    if (!m || seen.has(m[1])) continue;
+    seen.add(m[1]);
+    addrs.push(m[1]);
+    if (addrs.length >= 200) break;
+  }
+  if (!addrs.length) { alert('当前列表里没有能按物理地址 dump 的对象'); return; }
+  const btn = $('#btn-dump-page');
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'dump 中…(' + addrs.length + ')';
+  try {
+    const res = await fetch('/api/dumpfile?physaddrs=' + encodeURIComponent(addrs.join(',')) +
+                            '&label=' + encodeURIComponent('批量 ' + addrs.length + ' 个对象'),
+                            { method: 'POST' });
+    const j = await res.json();
+    if (!res.ok) throw new Error(j.detail || ('HTTP ' + res.status));
+    showDumpResult(j);
+  } catch (e) {
+    alert('批量 dump 失败：' + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
 function showDumpResult(j) {
   $('#detail-title').textContent = (j.ok ? 'dump 出 ' + j.count + ' 个文件' : '没有 dump 出内容') +
     (j.target ? ' — ' + j.target : '');
   const items = (j.files || []).map((f) =>
     '<div class="dump-item"><span class="k">' + (f.kind === 'image' ? '映像段' : '数据段') + '</span>' +
-    '<a href="/api/dump/download?rel=' + encodeURIComponent(f.rel) + '">' + esc(f.name) + '</a>' +
+    '<a href="/api/dump/download?rel=' + encodeURIComponent(f.rel) + '">' + esc(f.label || f.name) + '</a>' +
     '<span class="s">' + fmtSize(f.size) + '</span></div>');
   const hint = j.ok ? '' :
     '<p class="hint">这个对象的页面已经不在内存里（被换出或已释放），Volatility 取不到内容。<br>' +
@@ -446,6 +480,7 @@ async function showDetail(id) {
   } catch (e) { alert('读取失败：' + e.message); }
 }
 $('#detail-close').onclick = () => $('#detail').close();
+$('#btn-dump-page').onclick = doBatchDump;
 
 $('#q').addEventListener('keydown', async (ev) => {
   if (ev.key !== 'Enter') return;

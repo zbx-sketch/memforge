@@ -229,6 +229,7 @@ def _auto_phase2(jm: JobManager, store: Store) -> None:
             status = {j["plugin"]: j["status"] for j in store.jobs()}
             if not all(status.get(p) in ("done", "error") for p in p1):
                 continue
+            STATE.pop("pidmap", None)
             if all(p in status for p in p2):
                 return
             started = jm.start_phase(2)
@@ -293,6 +294,34 @@ def api_tabs():
     return out
 
 
+def _pid_name_map(s: Store) -> dict:
+    """PID → 进程名（取自 pslist）。用于给只有 PID 的行补上进程名，不写库。"""
+    cached = STATE.get("pidmap")
+    if cached:
+        return cached
+    out: dict = {}
+    try:
+        rows, _ = s.rows(None, "pslist", 0, 5000, None, "id", False)
+        for r in rows:
+            raw = r.get("raw")
+            if isinstance(raw, str):
+                try:
+                    raw = json.loads(raw)
+                except (TypeError, ValueError):
+                    continue
+            if not isinstance(raw, dict):
+                continue
+            try:
+                out[int(raw.get("PID"))] = raw.get("Name") or ""
+            except (TypeError, ValueError):
+                continue
+    except Exception:  # noqa: BLE001
+        return {}
+    if out:
+        STATE["pidmap"] = out
+    return out
+
+
 @app.get("/api/rows")
 def api_rows(tab: str | None = None, plugin: str | None = None,
              page: int = 0, size: int = 200, q: str | None = None,
@@ -305,6 +334,17 @@ def api_rows(tab: str | None = None, plugin: str | None = None,
             r["raw"] = json.loads(r["raw"]) if r["raw"] else {}
         except (TypeError, ValueError):
             r["raw"] = {}
+    # 网络 / 注入 / 杂项的行只有 PID，补上进程名（不改库，只在返回时拼）
+    if rows and "PID" in (rows[0].get("raw") or {}) and not {"Name", "Process"} & set(rows[0]["raw"]):
+        pm = _pid_name_map(s)
+        if pm:
+            for r in rows:
+                try:
+                    name = pm.get(int(r["raw"].get("PID")))
+                except (TypeError, ValueError):
+                    continue
+                if name:
+                    r["raw"]["Process"] = name
     return {"rows": rows, "total": total, "page": page, "size": size}
 
 
@@ -420,15 +460,29 @@ def api_export(plugin: str):
                              headers={"Content-Disposition": f'attachment; filename="{plugin}.csv"'})
 
 
+_MOJIBAKE = ("锟", "\ufffd", "烫烫", "屯屯")
+
+
+def _dump_label(name: str) -> str:
+    """展示用文件名：检出 GBK 乱码时加一句说明，真实文件名不动。"""
+    if any(m in name for m in _MOJIBAKE):
+        return name + "  ⚠ 原文件名乱码（Vol2 用 GBK 写名字的副作用）"
+    return name
+
+
 @app.post("/api/dumpfile")
 def api_dumpfile(physaddr: str | None = None, virtaddr: str | None = None,
-                 pid: int | None = None, label: str | None = None):
+                 pid: int | None = None, label: str | None = None,
+                 physaddrs: str | None = None):
     """把单个文件对象 dump 出来（同步，几秒），返回落地的文件名列表。
 
     filescan 的 Offset 是物理地址 → 传 physaddr；
     malfind / 进程内存是虚拟地址 → 传 virtaddr（可带 pid）。
     """
-    if not (physaddr or virtaddr or pid):
+    multi = [a.strip() for a in (physaddrs or "").split(",") if a.strip()]
+    if not multi and physaddr:
+        multi = [physaddr.strip()]
+    if not (multi or virtaddr or pid):
         raise HTTPException(400, "需要 physaddr / virtaddr / pid 之一")
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -439,20 +493,21 @@ def api_dumpfile(physaddr: str | None = None, virtaddr: str | None = None,
     backend = st().get_meta("backend") or "vol3"
     if backend == "vol2":
         r2 = STATE.get("vol2_runner")
-        if not r2 or not physaddr:
-            raise HTTPException(400, "Vol2 后端只支持按物理地址 dump（physaddr）")
-        res2 = r2.dump_files([physaddr], outdir)
+        if not r2 or not multi:
+            raise HTTPException(400, "Vol2 后端只支持按物理地址 dump（physaddr / physaddrs）")
+        res2 = r2.dump_files(multi[:200], outdir)   # Vol2 的 -Q 接受逗号分隔")
         files = []
         for name in sorted(os.listdir(outdir)):
             p = os.path.join(outdir, name)
             if os.path.isfile(p):
                 files.append({
                     "name": name,
+                    "label": _dump_label(name),
                     "size": os.path.getsize(p),
                     "rel": sub + "/" + name,
                     "kind": "data" if name.endswith(".dat") else "image",
                 })
-        return {"ok": bool(files), "target": label or physaddr, "dir": outdir,
+        return {"ok": bool(files), "target": label or ",".join(multi[:3]), "dir": outdir,
                 "count": len(files), "files": files, "rc": res2.get("rc"),
                 "log": ((res2.get("stderr") or "") + (res2.get("stdout") or "")).strip()[-1200:]}
 
@@ -463,8 +518,8 @@ def api_dumpfile(physaddr: str | None = None, virtaddr: str | None = None,
     extra: list[str] = []
     if pid:
         extra += ["--pid", str(pid)]
-    if physaddr:
-        extra += ["--physaddr", physaddr]
+    if multi:
+        extra += ["--physaddr"] + multi[:200]   # Vol3 是 nargs，空格分隔多个
     if virtaddr:
         extra += ["--virtaddr", virtaddr]
 
@@ -480,13 +535,14 @@ def api_dumpfile(physaddr: str | None = None, virtaddr: str | None = None,
         if os.path.isfile(p):
             files.append({
                 "name": name,
+                "label": _dump_label(name),
                 "size": os.path.getsize(p),
                 "rel": sub + "/" + name,
                 "kind": "data" if name.endswith(".dat") else "image",
             })
     return {
         "ok": bool(files),
-        "target": label or physaddr or virtaddr,
+        "target": label or (multi[0] if multi else virtaddr) or "",
         "dir": outdir,
         "count": len(files),
         "files": files,

@@ -4,6 +4,7 @@ from __future__ import annotations
 import concurrent.futures
 import threading
 import time
+import json
 import traceback
 
 from .plugins import plugin_table
@@ -127,6 +128,46 @@ class JobManager:
             with self.lock:
                 self.running.discard(plugin)
             _ = t0
+
+    def _pid_names(self) -> dict:
+        """从库里已有的 pslist 建 PID → 进程名 映射。"""
+        try:
+            rows, _ = self.store.rows(None, "pslist", 0, 5000, None, "id", False)
+        except Exception:  # noqa: BLE001
+            return {}
+        out = {}
+        for r in rows:
+            raw = r.get("raw")
+            if isinstance(raw, str):
+                try:
+                    raw = json.loads(raw)
+                except (TypeError, ValueError):
+                    continue
+            if not isinstance(raw, dict):
+                continue
+            try:
+                out[int(raw.get("PID"))] = raw.get("Name") or ""
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    def _enrich_pid(self, rows: list, plugin: str) -> list:
+        """网络 / 注入 / 杂项的行只有 PID，补上进程名，省得来回翻进程表。"""
+        if not rows or plugin == "pslist" or "PID" not in rows[0]:
+            return rows
+        if "Name" in rows[0] or "Process" in rows[0]:
+            return rows
+        mapping = self._pid_names()
+        if not mapping:
+            return rows
+        for r in rows:
+            try:
+                name = mapping.get(int(r.get("PID")))
+            except (TypeError, ValueError):
+                continue
+            if name:
+                r["Process"] = name
+        return rows
 
     def _build_tree(self, rows: list, tab: str) -> None:
         """Vol2 后端没有可用的 pstree，用 pslist 的 PPID 现算一份。"""

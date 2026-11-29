@@ -120,6 +120,7 @@ VOL2_PLUGINS = {
     # --- 网络 ---
     "connscan":     ("network",  "连接扫描",     1, [], "池扫描 TCP 连接（2.3s）"),
     "sockets":      ("network",  "套接字",       1, [], "进程套接字（7.6s）"),
+    "sockscan":     ("network",  "套接字扫描",   1, [], "套接字池扫描，能捞到没挂在进程上的（6.8s）"),
     # --- 服务 / 驱动 ---
     "svcscan":      ("system",   "服务",         1, [], "服务列表与可执行路径（8.2s）"),
     "driverscan":   ("system",   "驱动扫描",     2, [], "驱动对象池扫描（2.7s）"),
@@ -155,7 +156,7 @@ VOL2_SKIP = {
     "netscan": "Vol2 的 netscan 不支持 Win2003 profile（用 connscan/sockets 代替）",
     "privileges": "Vol2 里该插件要求额外参数",
     "suspiciousthreads": "Vol2 里该插件要求额外参数",
-    "connections": "Win2003 上无数据",
+    "connections": "Win2003 上无数据（26.6s 返回空）",
 }
 
 
