@@ -300,8 +300,27 @@ CTF 里猜密码通常比爆破有效得多（题目提示、flag 片段、进�
 
 ### LSA 机密多数不需要爆破
 
-`lsadump` 出来的 `DefaultPassword` 之类**本身就是明文**，只是被包在
-`DWORD 长度 + 12 字节头 + UTF-16LE 数据` 的结构里。点「解码这个机密」直接出文本。
+`lsadump` 出来的 `DefaultPassword` 之类**本身就是明文**，只是被包在结构里：
+
+```
+DWORD declared   明文长度（字节）
+12 字节          未知/时间戳
+data[declared]   明文，UTF-16LE
+（之后的字节是加密/二进制部分，不是明文）
+```
+
+**必须按 `declared` 截断**——不截断就会把加密尾巴当文本一起解，出来一串乱码
+（`貏ᓆ巬띭` 这种）。另外判断「解出来像不像文本」不能用 `str.isprintable()`，
+它对中文乱码也返回 True，得看 ASCII + CJK 占比并且排除 Unicode 私用区。
+
+实测四个镜像的 `DefaultPassword`：
+
+| 镜像 | declared | 结果 |
+|---|---|---|
+| Target.vmem | 72 | `flag{W31C0M3 T0 THiS 34SY F0R3NSiCX}` |
+| vol_easy.vmem | 16 | `ROOT#123`（真实密码） |
+| 1.dmp | **0** | 没有明文载荷（纯二进制机密） |
+| 1.dmp 的 DPAPI_SYSTEM / NL$KM | 44 / 64 | 二进制，正确标记为 `binary` |
 
 实测 Target.vmem（Windows 7）：
 

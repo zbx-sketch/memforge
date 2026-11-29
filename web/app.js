@@ -214,11 +214,14 @@ async function decodeLsa(hexstr, label) {
     $('#detail-title').textContent = 'LSA 机密解码 — ' + (label || '');
     $('#detail-body').innerHTML = '<div class="crack-body">' +
       '<div class="crack-targets"><div class="t"><span class="u">' + esc(label || '') + '</span>' +
-      '<span class="h">' + esc(j.encoding || '') + ' · ' + j.length + ' 字节</span></div></div>' +
+      '<span class="h">' + esc(j.encoding || '') + ' · 总 ' + j.length + ' 字节' +
+      (j.declared ? ' · 明文 ' + j.declared : '') + '</span></div></div>' +
       (j.text
         ? '<div class="crack-hit"><span class="u">明文</span><span class="p">' + esc(j.text) + '</span></div>'
-        : '<div class="crack-miss">解不出可读文本，可能是二进制机密（句柄、证书等）。<br>原始字节：<code>' +
-          esc((j.body_hex || '').slice(0, 200)) + '</code></div>') +
+        : '<div class="crack-miss">' +
+          esc(j.note || '解不出可读文本，可能是二进制机密（句柄、证书、密钥）。') +
+          (j.encoding === 'empty' ? '' : '<br>载荷字节：<code>' + esc((j.body_hex || '').slice(0, 200)) + '</code>') +
+          '</div>') +
       '</div>';
     $('#detail-copy').onclick = () => navigator.clipboard.writeText(j.text || j.body_hex || '');
     $('#detail').showModal();
