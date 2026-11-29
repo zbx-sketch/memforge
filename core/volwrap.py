@@ -70,7 +70,8 @@ class VolRunner:
         self.self_mode = os.path.normcase(os.path.abspath(self.vol)) == \
             os.path.normcase(os.path.abspath(getattr(sys, "executable", "")))
 
-    def _argv(self, plugin: str, extra: list[str], timeout: int) -> list[str]:
+    def _argv(self, plugin: str, extra: list[str], timeout: int,
+              global_args: list[str] | None = None) -> list[str]:
         # 注意：本机实测 --parallelism threads/processes 会让插件需求验证失败
         # (Unable to validate ... kernel.layer_name)，必须保持 off；并发由上层多进程实现。
         a = [self.vol]
@@ -81,13 +82,16 @@ class VolRunner:
             a += ["--parallelism", self.parallelism]
         if self.symbols_dir:
             a += ["-s", self.symbols_dir]
+        # 全局参数（如 -o 输出目录）必须在插件名之前，放后面 Vol3 会报 unrecognized arguments
+        a += list(global_args or [])
         a.append(plugin)
         a += list(extra or [])
         return a
 
-    def run(self, plugin: str, extra=None, on_progress=None, timeout: int = 3600) -> dict:
+    def run(self, plugin: str, extra=None, on_progress=None, timeout: int = 3600,
+            global_args=None) -> dict:
         """跑一个插件，返回 {rows, rc, stderr, elapsed}。"""
-        argv = self._argv(plugin, extra or [], timeout)
+        argv = self._argv(plugin, extra or [], timeout, global_args)
         t0 = time.time()
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 env=ENV, text=True, encoding="utf-8", errors="replace",

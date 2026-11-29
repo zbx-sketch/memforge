@@ -74,6 +74,7 @@ python app.py --db data\Target.vmem-2.00GB.db
 | 拖动顶部标签 | 调整标签顺序（也记住） |
 | 双击顶部标签 | 进入**聚焦模式**：隐藏副栏/搜索框，行高 30→24px，一屏多显示 20% 行；再双击还原 |
 | 点行 | 弹原始 JSON（字段全量，可复制） |
+| 鼠标移到「文件」标签的行上 | 行右端出现 **⬇** —— 点它就把这个文件从内存里 dump 出来（Vol3 `windows.dumpfiles`），几秒后弹窗列出恢复的文件，点击直接下载 |
 | 「插件」下拉 | 切换标签下的具体插件。**打开标签时默认选中第一个有数据的插件**（列不会出现空列）；想跨插件看就在下拉里选「（全部插件）」 |
 | 顶栏搜索框回车 | 全库跨标签搜索 |
 | 「深挖镜像」 | 直接扫原始镜像字节 |
@@ -111,6 +112,28 @@ python app.py --db data\Target.vmem-2.00GB.db
    会把这个链带歪。`core/memproc.py:_clean_env()` 只放行 SYSTEMROOT/PATH/TEMP 等十几项。
 3. 不要用 `-forensic 1`：NTFS MFT + timeline 扫描，2GB 镜像 40 分钟都跑不完。
 
+## 单文件 dump
+
+「文件」标签每行右端有 **⬇** 按钮，点一下就把该文件对象的内容恢复出来。
+
+```
+filescan 的 Offset 是物理地址 → windows.dumpfiles --physaddr 0x...
+malfind 的 Start VPN 是虚拟地址 → windows.dumpfiles --pid N --virtaddr 0x...
+```
+
+一个文件对象可能产出两份：
+
+| 类型 | 后缀 | 含义 |
+|---|---|---|
+| DataSectionObject | `.dat` | 数据段（文件内容缓存） |
+| ImageSectionObject | `.img` | 映像段（被映射执行的 PE） |
+
+实测：`dhcpcsvc.dll` 两个都恢复出来了，各 88 KB，`.img` 开头是 `MZ`（PE 头正确）。
+
+**两个坑**：
+1. Vol3 的 `-o` 是**全局参数，必须放在插件名之前**，放后面报 `unrecognized arguments`。
+2. `-o` 指向的目录**必须已存在**，Vol3 不会自己创建。
+
 ## 架构
 
 ```
@@ -147,7 +170,7 @@ extract/          dumpfiles 导出目录
 
 - `windows.timeliner` 默认不跑（2GB 镜像可能 10 分钟以上），需要时在「杂项时间线」里手动重跑
 - 剪贴板与浏览器历史没有原生 Vol3 插件：这两项靠「文件」标签里的对象 + 深挖搜索间接覆盖
-- `windows.dumpfiles` 需要 PID 或虚拟地址，界面上还没做按钮（可调 `POST /api/dumpfiles?pid=...`）
+- dump 能不能成功取决于该文件的页面是否还在内存里：进程正在用的 DLL/exe 成功率最高，早就关掉的文件经常「取不到内容」
 - 全镜像深挖要读整个文件（2GB 约 10-20 秒），不建持久索引
 
 ## 许可证

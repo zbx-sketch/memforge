@@ -198,3 +198,39 @@ body.focus .grid-head .cell,
 body.focus .grid-head { height: 24px; line-height: 24px; }
 body.focus .row { height: 24px; }
 body.focus .row .cell { line-height: 24px; }
+
+/* ---- 行内 dump 按钮 ---- */
+.row { position: relative; }
+.row-dump {
+  position: absolute; right: 8px; top: 3px; z-index: 3;
+  height: 22px; min-width: 34px; padding: 0 9px;
+  font-size: 12px; line-height: 22px;
+  background: var(--acc); color: #06131f; border: 0; border-radius: 4px;
+  cursor: pointer; opacity: .22; transition: opacity .12s;
+}
+.row:hover .row-dump { opacity: .95; }
+.row-dump:hover { opacity: 1 !important; filter: brightness(1.12); }
+.row-dump:disabled { opacity: .5; cursor: default; }
+
+/* ---- dump 结果列表 ---- */
+.dump-list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 12px; }
+.dump-item {
+  display: flex; align-items: center; gap: 10px;
+  padding: 7px 10px; background: #131c26; border: 1px solid var(--line); border-radius: 5px;
+}
+.dump-item .k { color: var(--dim); font-size: 12px; flex: 0 0 52px; }
+.dump-item a { color: var(--acc); text-decoration: none; word-break: break-all; flex: 1 1 auto; }
+.dump-item a:hover { text-decoration: underline; }
+.dump-item .s { color: var(--dim); font-size: 12px; flex: 0 0 auto; }
+.dump-log {
+  max-height: 190px; overflow: auto; margin: 0; padding: 9px;
+  background: #0a1016; border: 1px solid var(--line); border-radius: 5px;
+  color: var(--dim); font-size: 12px; white-space: pre-wrap;
+}
+.dump-list + .dump-log { margin-top: 4px; }
+.hint { color: var(--warn, #e0b64a); font-size: 13px; line-height: 1.6; margin: 4px 0 10px; }
+
+/* 副栏输入框：允许收缩但不换字 */
+.subbar input[type="text"], .subbar input:not([type]) { min-width: 120px; }
+.subbar select { flex: 0 0 auto; }
+.subbar #stat, .subbar .stat { white-space: nowrap; flex: 0 0 auto; }

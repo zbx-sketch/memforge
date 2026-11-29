@@ -176,7 +176,8 @@ async function reload(reset) {
     renderRows();
     $('#empty').hidden = S.total > 0;
     $('#stat').textContent = S.total.toLocaleString() + ' 行' + (S.filter ? '（已过滤）' : '') +
-      ' · 已载入 ' + S.rows.length.toLocaleString();
+      ' · 已载入 ' + S.rows.length.toLocaleString() +
+      (S.tab === 'files' ? '　｜　行尾 ⬇ = dump 该文件' : '');
   } catch (e) {
     $('#status-left').innerHTML = '<span class="err">' + esc(e.message) + '</span>';
   } finally {
@@ -314,11 +315,23 @@ function renderRows() {
       if (kw) inner = hl(inner, kw);
       cells += '<div class="' + cls + '" style="width:' + colWidth(c) + 'px;flex:0 0 ' + colWidth(c) + 'px">' + inner + '</div>';
     }
-    out.push('<div class="row" data-id="' + r.id + '">' + cells + '</div>');
+    const dt = dumpTarget(r);
+    out.push('<div class="row" data-id="' + r.id + '">' + cells +
+      (dt ? '<button class="row-dump" data-q="' + esc(dt.q) + '" data-label="' + esc(dt.label || '') +
+            '" title="dump 这个对象的内容">⬇</button>' : '') + '</div>');
   }
   layer.innerHTML = out.join('');
   const nodes = layer.querySelectorAll('.row');
-  for (const el of nodes) el.onclick = () => showDetail(Number(el.dataset.id));
+  for (const el of nodes) {
+    el.onclick = () => showDetail(Number(el.dataset.id));
+    const db = el.querySelector('.row-dump');
+    if (db) {
+      db.onclick = (ev) => {
+        ev.stopPropagation();
+        doDump({ q: db.dataset.q, label: db.dataset.label }, db);
+      };
+    }
+  }
   if (end >= S.rows.length && S.rows.length < S.total && !S.loading) {
     S.page += 1;
     reload(false);
@@ -327,6 +340,61 @@ function renderRows() {
 
 $('#grid-body').addEventListener('scroll', () => { if (S.rows.length) renderRows(); }, { passive: true });
 window.addEventListener('resize', () => { if (S.rows.length) renderRows(); });
+
+// ---------------- 单对象 dump ----------------
+function dumpTarget(r) {
+  const raw = r.raw || {};
+  const plugin = r.plugin || '';
+  if (plugin === 'windows.filescan') {
+    const off = raw.Offset;
+    if (off == null) return null;
+    const n = Number(off);
+    return { q: 'physaddr=0x' + (Number.isFinite(n) ? n.toString(16) : String(off)), label: raw.Name || '' };
+  }
+  if (plugin === 'windows.malfind') {
+    const pid = raw.PID;
+    const va = raw['Start VPN'];
+    if (pid == null || va == null) return null;
+    const n = Number(va);
+    return {
+      q: 'pid=' + pid + '&virtaddr=0x' + (Number.isFinite(n) ? n.toString(16) : String(va)),
+      label: (raw.Process || '') + ' (pid ' + pid + ')',
+    };
+  }
+  return null;
+}
+
+async function doDump(t, btn) {
+  const old = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '…'; }
+  try {
+    const res = await fetch('/api/dumpfile?' + t.q + '&label=' + encodeURIComponent(t.label || ''), { method: 'POST' });
+    const j = await res.json();
+    if (!res.ok) throw new Error(j.detail || ('HTTP ' + res.status));
+    showDumpResult(j);
+  } catch (e) {
+    alert('dump 失败：' + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = old || '⬇'; }
+  }
+}
+
+function showDumpResult(j) {
+  $('#detail-title').textContent = (j.ok ? 'dump 出 ' + j.count + ' 个文件' : '没有 dump 出内容') +
+    (j.target ? ' — ' + j.target : '');
+  const items = (j.files || []).map((f) =>
+    '<div class="dump-item"><span class="k">' + (f.kind === 'image' ? '映像段' : '数据段') + '</span>' +
+    '<a href="/api/dump/download?rel=' + encodeURIComponent(f.rel) + '">' + esc(f.name) + '</a>' +
+    '<span class="s">' + fmtSize(f.size) + '</span></div>');
+  const hint = j.ok ? '' :
+    '<p class="hint">这个对象的页面已经不在内存里（被换出或已释放），Volatility 取不到内容。<br>' +
+    '换一个进程正在用的文件（DLL / exe / 文本）再试，成功率更高。</p>';
+  $('#detail-body').innerHTML = hint +
+    (items.length ? '<div class="dump-list">' + items.join('') + '</div>' : '') +
+    '<pre class="dump-log">' + esc((j.log || '').trim().slice(-700) || '(Volatility 无输出)') + '</pre>';
+  $('#detail-copy').onclick = () => navigator.clipboard.writeText(JSON.stringify(j, null, 2));
+  $('#detail').showModal();
+}
 
 async function showDetail(id) {
   try {

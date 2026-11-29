@@ -306,6 +306,71 @@ def api_export(plugin: str):
                              headers={"Content-Disposition": f'attachment; filename="{plugin}.csv"'})
 
 
+@app.post("/api/dumpfile")
+def api_dumpfile(physaddr: str | None = None, virtaddr: str | None = None,
+                 pid: int | None = None, label: str | None = None):
+    """把单个文件对象 dump 出来（同步，几秒），返回落地的文件名列表。
+
+    filescan 的 Offset 是物理地址 → 传 physaddr；
+    malfind / 进程内存是虚拟地址 → 传 virtaddr（可带 pid）。
+    """
+    runner = STATE.get("runner")
+    if not runner:
+        raise HTTPException(503, "未初始化")
+    if not (physaddr or virtaddr or pid):
+        raise HTTPException(400, "需要 physaddr / virtaddr / pid 之一")
+
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    sub = "dump-" + stamp
+    outdir = os.path.join(EXTRACT, sub)
+    os.makedirs(outdir, exist_ok=True)   # Vol3 的 -o 不会自己创建目录
+
+    extra: list[str] = []
+    if pid:
+        extra += ["--pid", str(pid)]
+    if physaddr:
+        extra += ["--physaddr", physaddr]
+    if virtaddr:
+        extra += ["--virtaddr", virtaddr]
+
+    try:
+        res = runner.run("windows.dumpfiles", extra, timeout=900,
+                         global_args=["-o", outdir])
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(500, f"dump 执行失败：{exc}") from exc
+
+    files = []
+    for name in sorted(os.listdir(outdir)):
+        p = os.path.join(outdir, name)
+        if os.path.isfile(p):
+            files.append({
+                "name": name,
+                "size": os.path.getsize(p),
+                "rel": sub + "/" + name,
+                "kind": "data" if name.endswith(".dat") else "image",
+            })
+    return {
+        "ok": bool(files),
+        "target": label or physaddr or virtaddr,
+        "dir": outdir,
+        "count": len(files),
+        "files": files,
+        "rc": res.get("rc"),
+        "log": (res.get("stderr") or "")[-1200:],
+    }
+
+
+@app.get("/api/dump/download")
+def api_dump_download(rel: str):
+    """下载 dump 出来的文件（限制在 extract 目录内，防目录穿越）。"""
+    root = os.path.abspath(EXTRACT)
+    path = os.path.abspath(os.path.join(root, rel))
+    if not path.startswith(root + os.sep) or not os.path.isfile(path):
+        raise HTTPException(404, "文件不存在")
+    from fastapi.responses import FileResponse
+    return FileResponse(path, filename=os.path.basename(path))
+
+
 @app.post("/api/dumpfiles")
 def api_dumpfiles(pid: int | None = None, virtaddr: str | None = None):
     """按 PID 或虚拟地址把文件内容导出到 extract/，返回落地目录。"""
