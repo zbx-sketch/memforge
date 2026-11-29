@@ -1,0 +1,571 @@
+'use strict';
+// MemForge 前端：多标签 + 虚拟滚动表格 + 全局搜索
+const $ = (s) => document.querySelector(s);
+let ROW_H = 30;
+
+const S = {
+  tabs: [], tab: null, plugin: '', rows: [], total: 0, page: 0, size: 500,
+  loading: false, filter: '', cols: [], sort: 'id', desc: false, q: '',
+  widths: {}, order: [], focus: false,
+};
+try { S.widths = JSON.parse(localStorage.getItem('mf.widths') || '{}') || {}; } catch (e) { S.widths = {}; }
+try { S.order = JSON.parse(localStorage.getItem('mf.tabOrder') || '[]') || []; } catch (e) { S.order = []; }
+
+async function api(path, opt) {
+  const r = await fetch(path, opt);
+  if (!r.ok) throw new Error((await r.text()).slice(0, 300));
+  return r.json();
+}
+
+const esc = (s) => String(s == null ? '' : s)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;');
+const clip = (s, n) => { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n) + '…' : s; };
+const num = (v) => (v == null ? '' : (typeof v === 'object' ? JSON.stringify(v) : String(v)));
+
+// 高亮：纯 indexOf 实现，不用正则（避免转义与特殊字符坑）
+function hl(text, kw) {
+  if (!kw) return text;
+  const k = esc(kw);
+  if (!k) return text;
+  const lt = text.toLowerCase(), lk = k.toLowerCase();
+  let out = '', i = 0;
+  for (;;) {
+    const p = lt.indexOf(lk, i);
+    if (p < 0) { out += text.slice(i); break; }
+    out += text.slice(i, p) + '<mark>' + text.slice(p, p + k.length) + '</mark>';
+    i = p + k.length;
+  }
+  return out;
+}
+
+async function boot() {
+  try {
+    const meta = await api('/api/meta');
+    $('#chip-image').textContent = meta.image || meta.db || '未加载';
+    $('#chip-image').title = meta.image || '';
+    $('#chip-os').textContent = (meta.os || '?').toUpperCase() + (meta.fts ? ' · FTS' : ' · LIKE');
+    $('#chip-rows').textContent = (meta.rows_total || 0).toLocaleString() + ' 行';
+    $('#stat').textContent = meta.vol ? 'vol: ' + meta.vol : '';
+  } catch (e) {
+    $('#status-left').innerHTML = '<span class="err">初始化失败：' + esc(e.message) + '</span>';
+  }
+  await loadTabs();
+  poll();
+  setInterval(poll, 1800);
+}
+
+async function loadTabs() {
+  let tabs = [];
+  try { tabs = await api('/api/tabs'); } catch (e) { tabs = []; }
+  const dr = await api('/api/rows?tab=deepsearch&size=1').catch(() => null);
+  if (dr && dr.total > 0) {
+    tabs.push({ id: 'deepsearch', title: '深挖结果', desc: '原始镜像字节扫描命中', rows: dr.total, plugins: [] });
+  }
+  S.tabs = applyTabOrder(tabs);
+  if (!S.tab && S.tabs.length) S.tab = S.tabs[0].id;
+  renderTabs();
+  if (S.tab) selectTab(S.tab, true);
+}
+
+function renderTabs() {
+  const box = $('#tabs');
+  box.innerHTML = '';
+  for (const t of S.tabs) {
+    const b = document.createElement('button');
+    b.className = 'tab' + (t.id === S.tab ? ' on' : '');
+    b.dataset.id = t.id;
+    const running = (t.plugins || []).filter((p) => p.status === 'running').length;
+    b.innerHTML = esc(t.title) + ' <span class="n">' + (t.rows || 0).toLocaleString() + '</span>' +
+      (running ? ' <span class="n" style="color:var(--warn)">' + running + '↻</span>' : '');
+    b.title = (t.desc || '') + '\n（双击：聚焦模式，只看这张表）';
+    b.draggable = true;
+    b.onclick = () => selectTab(t.id);
+    b.ondblclick = () => toggleFocus();
+    b.ondragstart = (e) => { e.dataTransfer.setData('text/plain', t.id); b.classList.add('dragging'); };
+    b.ondragend = () => b.classList.remove('dragging');
+    b.ondragover = (e) => { e.preventDefault(); b.classList.add('drop'); };
+    b.ondragleave = () => b.classList.remove('drop');
+    b.ondrop = (e) => {
+      e.preventDefault();
+      b.classList.remove('drop');
+      const from = e.dataTransfer.getData('text/plain');
+      reorderTab(from, t.id);
+    };
+    box.appendChild(b);
+  }
+}
+
+function curTab() { return S.tabs.find((t) => t.id === S.tab); }
+
+function reorderTab(fromId, toId) {
+  if (!fromId || fromId === toId) return;
+  const ids = S.tabs.map((t) => t.id);
+  const from = ids.indexOf(fromId);
+  const to = ids.indexOf(toId);
+  if (from < 0 || to < 0) return;
+  const [moved] = S.tabs.splice(from, 1);
+  S.tabs.splice(to, 0, moved);
+  S.order = S.tabs.map((t) => t.id);
+  try { localStorage.setItem('mf.tabOrder', JSON.stringify(S.order)); } catch (e) { }
+  renderTabs();
+}
+
+function toggleFocus() {
+  S.focus = !S.focus;
+  document.body.classList.toggle('focus', S.focus);
+  ROW_H = S.focus ? 24 : 30;
+  setTimeout(() => renderRows(), 60);
+}
+
+// 按保存的顺序排 tab
+function applyTabOrder(tabs) {
+  if (!S.order || !S.order.length) return tabs;
+  const pos = new Map(S.order.map((id, i) => [id, i]));
+  return tabs.slice().sort((a, b) => {
+    const pa = pos.has(a.id) ? pos.get(a.id) : 999;
+    const pb = pos.has(b.id) ? pos.get(b.id) : 999;
+    return pa - pb;
+  });
+}
+
+function selectTab(id, force) {
+  if (S.tab === id && !force) return;
+  S.tab = id;
+  const isFs = id === 'fsview';
+  $('#grid-wrap').hidden = isFs;
+  $('#fsview').hidden = !isFs;
+  if (isFs) { renderTabs(); renderFs(); return; }
+  const t = curTab();
+  const sel = $('#plugin');
+  sel.innerHTML = '<option value="">（全部插件 · ' + (t ? t.rows : 0) + ' 行）</option>';
+  if (t && t.plugins && t.plugins.length) {
+    for (const p of t.plugins) {
+      const o = document.createElement('option');
+      o.value = p.plugin;
+      o.textContent = p.label + ' · ' + p.plugin + ' (' + p.rows + ')';
+      sel.appendChild(o);
+    }
+  }
+  // 默认选中该标签下第一个有数据的插件：列不会因跨插件并集而出现大片空列
+  const withRows = (t && t.plugins ? t.plugins : []).filter((p) => p.rows > 0);
+  S.plugin = withRows.length ? withRows[0].plugin : '';
+  sel.value = S.plugin;
+  S.rows = [];
+  S.total = 0;
+  $('#grid-rows').innerHTML = '';
+  $('#grid-spacer').style.height = '0px';
+  renderTabs();
+  reload(true);
+}
+
+async function reload(reset) {
+  if (S.loading) { S.pendingReload = { reset }; return; }
+  S.loading = true;
+  if (reset) { S.rows = []; S.page = 0; $('#grid-body').scrollTop = 0; }
+  const qs = new URLSearchParams({ size: S.size, page: S.page, sort: S.sort, desc: S.desc ? 'true' : 'false' });
+  if (S.tab) qs.set('tab', S.tab);
+  if (S.plugin) qs.set('plugin', S.plugin);
+  if (S.filter) qs.set('q', S.filter);
+  try {
+    const d = await api('/api/rows?' + qs.toString());
+    S.total = d.total;
+    S.rows = reset ? d.rows : S.rows.concat(d.rows);
+    S.cols = buildCols(S.rows);
+    renderHead();
+    renderRows();
+    $('#empty').hidden = S.total > 0;
+    $('#stat').textContent = S.total.toLocaleString() + ' 行' + (S.filter ? '（已过滤）' : '') +
+      ' · 已载入 ' + S.rows.length.toLocaleString();
+  } catch (e) {
+    $('#status-left').innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+  } finally {
+    S.loading = false;
+    if (S.pendingReload) {
+      const p = S.pendingReload;
+      S.pendingReload = null;
+      reload(p.reset);
+    }
+  }
+}
+
+function buildCols(rows) {
+  const score = new Map();
+  for (const r of rows.slice(0, 400)) {
+    const o = r.raw || {};
+    for (const k of Object.keys(o)) {
+      if (k.indexOf('__') === 0) continue;
+      score.set(k, (score.get(k) || 0) + 1);
+    }
+  }
+  const pref = ['PID', 'ImageFileName', 'Name', 'Process', 'CreateTime', 'LocalAddr', 'ForeignAddr',
+    'State', 'Offset(V)', 'Offset(P)', 'Offset', 'Variable', 'Value'];
+  const minHit = Math.max(3, Math.floor(rows.slice(0, 400).length * 0.12));
+  const keys = [...score.keys()].filter((k) => score.get(k) >= minHit || pref.includes(k));
+  keys.sort((a, b) => {
+    const ia = pref.indexOf(a), ib = pref.indexOf(b);
+    if (ia >= 0 || ib >= 0) return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
+    return score.get(b) - score.get(a);
+  });
+  return keys.slice(0, 16);
+}
+
+function defWidth(c) {
+  if (c === 'PID' || c === 'PPID') return 78;
+  if (/Time|Created|updated/i.test(c)) return 186;
+  if (/Offset|Address|Addr/i.test(c)) return 150;
+  if (c === 'Variable') return 240;
+  if (c === 'Value' || c === 'Args' || c === 'CmdLine' || c === 'Path') return 420;
+  return 168;
+}
+function colWidth(c) {
+  const w = S.widths[c];
+  return (typeof w === 'number' && w >= 48) ? w : defWidth(c);
+}
+
+// 拖拽列宽；双击分隔线按内容自适应
+function startResize(ev, c) {
+  ev.preventDefault();
+  ev.stopPropagation();
+  const startX = ev.clientX;
+  const startW = colWidth(c);
+  const move = (e) => {
+    S.widths[c] = Math.max(48, Math.min(1400, startW + (e.clientX - startX)));
+    renderHead();
+    renderRows();
+  };
+  const up = () => {
+    document.removeEventListener('mousemove', move);
+    document.removeEventListener('mouseup', up);
+    try { localStorage.setItem('mf.widths', JSON.stringify(S.widths)); } catch (err) { }
+  };
+  document.addEventListener('mousemove', move);
+  document.addEventListener('mouseup', up);
+}
+
+function autoFit(c) {
+  let maxLen = String(c).length;
+  for (const r of S.rows.slice(0, 300)) {
+    const v = num((r.raw || {})[c]);
+    if (v.length > maxLen) maxLen = v.length;
+  }
+  S.widths[c] = Math.max(56, Math.min(900, Math.round(maxLen * 7.2) + 26));
+  try { localStorage.setItem('mf.widths', JSON.stringify(S.widths)); } catch (e) { }
+  renderHead();
+  renderRows();
+}
+
+function renderHead() {
+  const head = $('#grid-head');
+  head.innerHTML = '';
+  for (const c of S.cols) {
+    const d = document.createElement('div');
+    d.className = 'cell sortable';
+    d.style.width = colWidth(c) + 'px';
+    d.style.flex = '0 0 ' + colWidth(c) + 'px';
+    const firstFor = S.cols.find((x) => colKey(x) === colKey(c)) === c;
+    d.textContent = c + ((S.sort === colKey(c) && firstFor) ? (S.desc ? ' ↓' : ' ↑') : '');
+    d.onclick = (e) => {
+      if (e.target && e.target.classList && e.target.classList.contains('rz')) return;
+      const k = colKey(c);
+      S.desc = (S.sort === k) ? !S.desc : false;
+      S.sort = k;
+      reload(true);
+    };
+    const rz = document.createElement('span');
+    rz.className = 'rz';
+    rz.title = '拖动调整列宽 · 双击自适应';
+    rz.addEventListener('mousedown', (e) => startResize(e, c));
+    rz.addEventListener('dblclick', (e) => { e.stopPropagation(); autoFit(c); });
+    d.appendChild(rz);
+    head.appendChild(d);
+  }
+}
+
+function colKey(c) {
+  if (c === 'PID') return 'pid';
+  if (c === 'ImageFileName' || c === 'Name') return 'name';
+  if (/Time|Created/i.test(c)) return 't';
+  return 'id';
+}
+
+function renderRows() {
+  const body = $('#grid-body');
+  const spacer = $('#grid-spacer');
+  const layer = $('#grid-rows');
+  spacer.style.height = (S.total * ROW_H) + 'px';
+  const start = Math.max(0, Math.floor(body.scrollTop / ROW_H) - 6);
+  const visible = Math.ceil(body.clientHeight / ROW_H) + 12;
+  const end = Math.min(S.rows.length, start + visible);
+  layer.style.transform = 'translateY(' + (start * ROW_H) + 'px)';
+  const kw = S.filter || '';
+  const out = [];
+  for (let i = start; i < end; i++) {
+    const r = S.rows[i];
+    const o = r.raw || {};
+    let cells = '';
+    for (const c of S.cols) {
+      let v = num(o[c]);
+      const isTree = (c === 'ImageFileName' && o._depth > 0);
+      if (isTree) v = '   '.repeat(Math.max(0, o._depth - 1)) + '├─ ' + v;
+      const cls = 'cell' + (c === 'PID' ? ' num' : '') + (isTree ? ' tree' : '') +
+        (/Offset|Addr/i.test(c) ? ' dim' : '');
+      let inner = esc(clip(v, 220));
+      if (kw) inner = hl(inner, kw);
+      cells += '<div class="' + cls + '" style="width:' + colWidth(c) + 'px;flex:0 0 ' + colWidth(c) + 'px">' + inner + '</div>';
+    }
+    out.push('<div class="row" data-id="' + r.id + '">' + cells + '</div>');
+  }
+  layer.innerHTML = out.join('');
+  const nodes = layer.querySelectorAll('.row');
+  for (const el of nodes) el.onclick = () => showDetail(Number(el.dataset.id));
+  if (end >= S.rows.length && S.rows.length < S.total && !S.loading) {
+    S.page += 1;
+    reload(false);
+  }
+}
+
+$('#grid-body').addEventListener('scroll', () => { if (S.rows.length) renderRows(); }, { passive: true });
+window.addEventListener('resize', () => { if (S.rows.length) renderRows(); });
+
+async function showDetail(id) {
+  try {
+    const o = await api('/api/row/' + id);
+    $('#detail-title').textContent = '记录 #' + id;
+    $('#detail-body').textContent = JSON.stringify(o, null, 2);
+    $('#detail').showModal();
+    $('#detail-copy').onclick = () => navigator.clipboard.writeText(JSON.stringify(o, null, 2));
+  } catch (e) { alert('读取失败：' + e.message); }
+}
+$('#detail-close').onclick = () => $('#detail').close();
+
+$('#q').addEventListener('keydown', async (ev) => {
+  if (ev.key !== 'Enter') return;
+  const q = $('#q').value.trim();
+  if (!q) return;
+  S.q = q;
+  $('#status-left').textContent = '搜索中：' + q;
+  try {
+    const d = await api('/api/search?q=' + encodeURIComponent(q) + '&limit=500');
+    renderHits(q, d);
+    $('#status-left').innerHTML = '命中 <span class="ok">' + d.count + '</span> 条 · 引擎 ' + d.engine;
+  } catch (e) {
+    $('#status-left').innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+  }
+});
+
+function renderHits(q, d) {
+  const body = $('#drawer-body');
+  $('#drawer-title').textContent = '搜索「' + q + '」· ' + d.count + ' 条';
+  $('#drawer').hidden = false;
+  if (!d.count) {
+    body.innerHTML = '<p style="color:var(--dim)">结构化结果里没有命中。点右上角「深挖镜像」直接扫描原始字节（包含未解析内存）。</p>';
+    return;
+  }
+  const byTab = new Map();
+  for (const r of d.rows) {
+    if (!byTab.has(r.tab)) byTab.set(r.tab, []);
+    byTab.get(r.tab).push(r);
+  }
+  const out = [];
+  for (const [tab, rows] of byTab) {
+    out.push('<div class="group-title">' + esc(tab) + ' · ' + rows.length + '</div>');
+    for (const r of rows) {
+      const o = r.raw || {};
+      const text = Object.keys(o).filter((k) => k.indexOf('__') !== 0)
+        .map((k) => k + '=' + num(o[k])).join('  ');
+      out.push('<div class="hit" data-id="' + r.id + '" data-tab="' + esc(r.tab) + '">' +
+        '<div class="where">' + esc(r.plugin) + (r.pid ? ' · pid ' + r.pid : '') + '</div>' +
+        '<div class="txt">' + hl(esc(clip(text, 420)), q) + '</div>' +
+        '<div class="which">' + esc(r.name || '') + ' ' + esc(r.t || '') + '</div></div>');
+    }
+  }
+  body.innerHTML = out.join('');
+  const hits = body.querySelectorAll('.hit');
+  for (const el of hits) el.onclick = () => showDetail(Number(el.dataset.id));
+}
+$('#drawer-close').onclick = () => { $('#drawer').hidden = true; };
+
+$('#btn-deep').onclick = async () => {
+  const q = ($('#q').value || S.filter || '').trim();
+  if (!q) { alert('先在上方搜索框输入关键字'); return; }
+  if (!confirm('直接扫描整个镜像文件（关键字：' + q + '），2GB 约 10-30 秒。开始？')) return;
+  try {
+    await api('/api/deepsearch?q=' + encodeURIComponent(q) + '&max_hits=800', { method: 'POST' });
+    $('#status-left').textContent = '深挖扫描已启动：' + q;
+  } catch (e) { alert('启动失败：' + e.message); }
+};
+
+async function poll() {
+  let d;
+  try { d = await api('/api/jobs'); } catch (e) { return; }
+  const meta = await api('/api/meta').catch(() => null);
+  if (meta) $('#chip-rows').textContent = (meta.rows_total || 0).toLocaleString() + ' 行';
+
+  const running = (d.running || []).filter((x) => x !== 'deepsearch');
+  const errs = d.errors || [];
+  const parts = [];
+  if (running.length) parts.push('<span class="ok">解析中</span> ' + running.map(esc).join(', '));
+  else if (d.done_count) parts.push('<span class="ok">解析完成</span> ' + d.done_count + '/' + d.total_plugins);
+  else parts.push('空闲');
+  if (errs.length) parts.push('<span class="err">失败 ' + errs.length + '</span>');
+  if (d.pending && d.pending.length) parts.push('待跑 ' + d.pending.length);
+  const deep = (d.jobs || []).find((j) => j.plugin === 'deepsearch');
+  if (deep && deep.status === 'running') parts.push('<span style="color:var(--warn)">深挖 ' + Math.round(deep.pct) + '%</span>');
+  if (deep && deep.status === 'done' && deep.rows) parts.push('<span class="ok">深挖命中 ' + deep.rows + '</span>');
+  $('#status-left').innerHTML = parts.join(' · ');
+  $('#status-right').textContent = '行总数 ' + (d.rows_total || 0).toLocaleString();
+
+  const changed = await api('/api/tabs').catch(() => null);
+  if (changed) {
+    const prev = {};
+    for (const t of S.tabs) prev[t.id] = t.rows;
+    const dr = await api('/api/rows?tab=deepsearch&size=1').catch(() => null);
+    if (dr && dr.total > 0 && !changed.find((t) => t.id === 'deepsearch')) {
+      changed.push({ id: 'deepsearch', title: '深挖结果', desc: '原始镜像字节扫描命中', rows: dr.total, plugins: [] });
+    }
+    const hasNew = changed.some((t) => (prev[t.id] || 0) !== (t.rows || 0));
+    S.tabs = applyTabOrder(changed);
+    renderTabs();
+    if (hasNew && $('#grid-body').scrollTop < 40) {
+      const t = curTab();
+      const now = t ? ((changed.find((x) => x.id === t.id) || {}).rows || 0) : 0;
+      if (now !== (S.total || 0) && !S.loading) reload(true);
+    }
+  }
+}
+
+$('#plugin').onchange = (e) => { S.plugin = e.target.value; reload(true); };
+
+let ft = null;
+$('#filter').oninput = (e) => {
+  clearTimeout(ft);
+  const v = e.target.value.trim();
+  ft = setTimeout(() => { S.filter = v; reload(true); }, 420);
+};
+
+$('#btn-export').onclick = () => {
+  if (!S.plugin) { alert('先在「插件」里选一个具体插件再导出'); return; }
+  location.href = '/api/export?plugin=' + encodeURIComponent(S.plugin);
+};
+
+$('#btn-reparse').onclick = async () => {
+  if (!S.plugin) { alert('先选插件'); return; }
+  try {
+    await api('/api/plugin/' + encodeURIComponent(S.plugin) + '/run', { method: 'POST' });
+    $('#status-left').textContent = '已提交重跑：' + S.plugin;
+  } catch (e) { alert('失败：' + e.message); }
+};
+
+
+// ---------------- MemProcFS 文件浏览 ----------------
+const FS = { mounted: false, drive: null, path: '', loading: false, available: null };
+
+function fsHint(html) { $('#fs-list').innerHTML = '<div class="fs-hint">' + html + '</div>'; }
+
+async function renderFs() {
+  let st;
+  try { st = await api('/api/mount/status'); } catch (e) { fsHint('读取挂载状态失败：' + esc(e.message)); return; }
+  FS.available = !!st.available;
+  FS.mounted = !!st.mounted;
+  FS.drive = st.drive || null;
+  $('#fs-mount').disabled = !FS.available || FS.mounted;
+  $('#fs-stop').disabled = !FS.mounted;
+  $('#fs-crumb').textContent = FS.mounted ? (FS.drive + '\\' + (FS.path ? FS.path : '')) : '（未挂载）';
+  if (!FS.available) {
+    fsHint('没找到 <code>MemProcFS.exe</code>。<br>设环境变量 <code>MEMFORGE_MEMPROCFS</code> 指向它，或放到 D:\\tools\\MemProcFS\\ 下。');
+    return;
+  }
+  if (!FS.mounted) {
+    fsHint('把镜像挂成盘符后就能像资源管理器一样翻文件（<code>M:\\pid\\&lt;PID&gt;\\win-cmdline.txt</code>、<code>M:\\sys\\proc\\proc.txt</code> 等）。<br><br>点左上角「挂载 MemProcFS」，2GB 镜像通常 20-60 秒。');
+    return;
+  }
+  await fsList(FS.path);
+}
+
+async function fsList(path) {
+  if (FS.loading) return;
+  FS.loading = true;
+  fsHint('加载中…');
+  try {
+    const d = await api('/api/mount/list?path=' + encodeURIComponent(path || ''));
+    if (!d.ok) { fsHint(esc(d.error || '列目录失败')); return; }
+    FS.path = d.path || '';
+    $('#fs-crumb').textContent = d.drive + '\\' + FS.path;
+    const rows = [];
+    if (FS.path) {
+      const up = FS.path.split('\\').slice(0, -1).join('\\');
+      rows.push('<div class="fs-item" data-dir="1" data-path="' + esc(up) + '"><span class="ico">↑</span><span class="nm">..</span><span class="sz"></span></div>');
+    }
+    for (const e of d.entries) {
+      rows.push('<div class="fs-item" data-dir="' + (e.dir ? 1 : 0) + '" data-path="' + esc(FS.path ? FS.path + '\\' + e.name : e.name) + '">' +
+        '<span class="ico">' + (e.dir ? '▸' : '·') + '</span>' +
+        '<span class="nm">' + esc(e.name) + '</span>' +
+        '<span class="sz">' + (e.dir ? '' : fmtSize(e.size)) + '</span></div>');
+    }
+    $('#fs-list').innerHTML = rows.join('') || '<div class="fs-hint">（空目录）</div>';
+    for (const el of $('#fs-list').querySelectorAll('.fs-item')) {
+      el.onclick = () => {
+        const p = el.dataset.path;
+        if (el.dataset.dir === '1') fsList(p);
+        else fsOpen(p);
+      };
+    }
+  } catch (e) {
+    fsHint('列目录失败：' + esc(e.message));
+  } finally {
+    FS.loading = false;
+  }
+}
+
+function fmtSize(n) {
+  if (!n) return '0';
+  if (n < 1024) return n + ' B';
+  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1048576).toFixed(1) + ' MB';
+}
+
+async function fsOpen(path) {
+  try {
+    const r = await fetch('/api/mount/read?path=' + encodeURIComponent(path) + '&max_bytes=262144');
+    const ct = r.headers.get('content-type') || '';
+    if (!r.ok) { alert('读取失败：' + (await r.text()).slice(0, 200)); return; }
+    if (ct.indexOf('json') >= 0) {
+      const d = await r.json();
+      $('#detail-title').textContent = d.name + '（' + fmtSize(d.size) + (d.truncated ? '，已截断' : '') + '）';
+      $('#detail-body').textContent = d.text;
+      $('#detail').showModal();
+      $('#detail-copy').onclick = () => navigator.clipboard.writeText(d.text);
+    } else {
+      const b = await r.blob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(b);
+      a.download = path.split('\\').pop();
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 8000);
+    }
+  } catch (e) { alert('读取失败：' + e.message); }
+}
+
+$('#fs-mount').onclick = async () => {
+  $('#fs-mount').disabled = true;
+  fsHint('正在挂载，2GB 镜像通常 20-60 秒，请稍候…');
+  try {
+    const r = await api('/api/mount', { method: 'POST' });
+    if (!r.ok) { fsHint('挂载失败：' + esc(r.error || '') + '<br><br>' + esc(r.log_tail || '')); return; }
+    FS.mounted = true; FS.drive = r.drive; FS.path = '';
+    await renderFs();
+  } catch (e) { fsHint('挂载失败：' + esc(e.message)); }
+  finally { $('#fs-mount').disabled = false; }
+};
+
+$('#fs-stop').onclick = async () => {
+  try { await api('/api/mount/stop', { method: 'POST' }); } catch (e) { }
+  FS.mounted = false; FS.path = '';
+  await renderFs();
+};
+
+$('#fs-go').onclick = () => fsList($('#fs-path').value.trim());
+$('#fs-path').addEventListener('keydown', (e) => { if (e.key === 'Enter') fsList($('#fs-path').value.trim()); });
+
+boot();

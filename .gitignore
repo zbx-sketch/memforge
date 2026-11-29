@@ -1,0 +1,19 @@
+# 构建产物
+dist/
+build/
+*.spec.bak
+__pycache__/
+*.py[cod]
+
+# 解析出来的数据（每个都是几百 MB，绝不入库）
+data/
+extract/
+*.db
+*.db-wal
+*.db-shm
+
+# 本地临时
+tmp/
+*.log
+
+run.bat

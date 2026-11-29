@@ -1,0 +1,537 @@
+"""MemForge：内存镜像取证分析 Web 工具（FastAPI 后端）。
+
+用法：
+    python app.py --image "C:\\path\\Target.vmem"
+    python app.py --db data\\Target.vmem-2.0GB.db      # 复用一个已解析的库
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import io
+import json
+import os
+import sys
+import threading
+import time
+import webbrowser
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+# Windows 控制台默认 GBK：中文路径/日志会 UnicodeEncodeError 直接崩，必须固定 UTF-8
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        pass
+
+# 打包后（PyInstaller）本 exe 同时充当 Vol3 引擎：--vol-worker 时把参数交给 volatility3
+if "--vol-worker" in sys.argv:
+    _i = sys.argv.index("--vol-worker")
+    sys.argv = ["vol"] + sys.argv[_i + 1:]
+    # 打包后目录扫描不可用：显式 import 全部插件模块，让 framework 能发现
+    try:
+        import importlib as _il
+        from core._manifest import PLUGIN_MODULES as _PM
+        for _m in _PM:
+            try:
+                _il.import_module(_m)
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception:  # noqa: BLE001
+        pass
+    from volatility3.cli import main as _vol_main
+    _vol_main()
+    raise SystemExit(0)
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from core import plugins as P            # noqa: E402
+from core import scanner as S            # noqa: E402
+from core.db import Store                # noqa: E402
+from core.jobs import JobManager         # noqa: E402
+from core.volwrap import VolRunner       # noqa: E402
+from core.memproc import MemProcMounter, find_exe as find_memproc  # noqa: E402
+
+_FROZEN = bool(getattr(sys, "frozen", False))
+HERE = (getattr(sys, "_MEIPASS", None) or os.path.dirname(sys.executable)) if _FROZEN \
+    else os.path.dirname(os.path.abspath(__file__))
+APP_DIR = os.path.dirname(sys.executable) if _FROZEN else HERE
+WEB = os.path.join(HERE, "web")
+
+
+def _user_data_dir() -> str:
+    """数据放用户目录，重打包/换目录都不丢已解析的库。"""
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or APP_DIR
+    d = os.path.join(base, "MemForge")
+    try:
+        os.makedirs(d, exist_ok=True)
+        return d
+    except OSError:
+        return APP_DIR
+
+
+_USER_DATA = _user_data_dir()
+DATA = os.path.join(_USER_DATA, "data")
+EXTRACT = os.path.join(_USER_DATA, "extract")
+
+STATE: dict = {}
+
+
+# ---------------- 初始化 ----------------
+def db_path_for(image: str) -> str:
+    name = os.path.basename(image)
+    size = os.path.getsize(image)
+    gb = size / (1024 ** 3)
+    return os.path.join(DATA, f"{name}-{gb:.2f}GB.db")
+
+
+def init_state(image: str | None, db: str | None, workers: int, vol_exe: str | None) -> None:
+    os.makedirs(DATA, exist_ok=True)
+    os.makedirs(EXTRACT, exist_ok=True)
+    if db:
+        path = db if os.path.isabs(db) else os.path.join(HERE, db)
+        image = Store(path).get_meta("image") or image
+    else:
+        if not image or not os.path.isfile(image):
+            raise SystemExit("镜像不存在：%s" % image)
+        path = db_path_for(image)
+    store = Store(path)
+    os_name = store.get_meta("os") or "windows"
+    runner = VolRunner(image, vol_exe=vol_exe) if image else None
+    jobs = JobManager(store, runner, os_name, max_workers=workers) if runner else None
+    STATE.update({"image": image, "db": path, "store": store, "os": os_name,
+                  "runner": runner, "jobs": jobs, "started": time.time()})
+    if image and not store.get_meta("image"):
+        store.set_meta("image", image)
+        store.set_meta("image_size", os.path.getsize(image))
+        store.set_meta("started", time.strftime("%Y-%m-%d %H:%M:%S"))
+
+
+
+
+def _auto_phase2(jm: JobManager, store: Store) -> None:
+    """首屏（phase1）全跑完后自动接着跑 phase2，实现「先快后全」。"""
+    import time as _t
+    table = jm.table
+    p1 = [p for p, v in table.items() if v[2] == 1]
+    p2 = [p for p, v in table.items() if v[2] == 2]
+    while True:
+        _t.sleep(4)
+        try:
+            status = {j["plugin"]: j["status"] for j in store.jobs()}
+            if not all(status.get(p) in ("done", "error") for p in p1):
+                continue
+            if all(status.get(p) in ("done", "error") for p in p2):
+                return
+            jm.start_phase(2)
+        except Exception:  # noqa: BLE001
+            return
+
+# ---------------- API ----------------
+app = FastAPI(title="MemForge", docs_url="/api/docs")
+
+
+def st() -> Store:
+    if "store" not in STATE:
+        raise HTTPException(503, "未初始化：请用 --image 指定内存镜像")
+    return STATE["store"]
+
+
+@app.get("/api/meta")
+def api_meta():
+    s = st()
+    return {
+        "image": STATE.get("image"),
+        "image_size": s.get_meta("image_size"),
+        "db": STATE.get("db"),
+        "os": STATE.get("os"),
+        "started": s.get_meta("started"),
+        "rows_total": s.count(),
+        "fts": bool(getattr(s, "fts", False)),
+        "vol": getattr(STATE.get("runner"), "vol", None),
+    }
+
+
+@app.get("/api/tabs")
+def api_tabs():
+    s = st()
+    counts = {r["tab"]: r["n"] for r in s.tabs_summary()}
+    jobs = {j["plugin"]: j for j in s.jobs()}
+    table = P.plugin_table(STATE.get("os") or "windows")
+    out = []
+    for tab in P.tab_order(STATE.get("os") or "windows"):
+        plist = []
+        for plugin, (t, label, phase, args, desc) in table.items():
+            if t != tab["id"]:
+                continue
+            j = jobs.get(plugin, {})
+            plist.append({
+                "plugin": plugin, "label": label, "phase": phase,
+                "rows": s.count(plugin=plugin),
+                "status": j.get("status", "pending"),
+                "pct": j.get("pct", 0),
+                "error": j.get("error"),
+            })
+        out.append({**tab, "rows": counts.get(tab["id"], 0), "plugins": plist})
+    if find_memproc():
+        out.append({"id": "fsview", "title": "文件系统", "phase": 9,
+                    "desc": "MemProcFS 挂载视图（像资源管理器一样翻内存里的文件）",
+                    "rows": 0, "plugins": []})
+    return out
+
+
+@app.get("/api/rows")
+def api_rows(tab: str | None = None, plugin: str | None = None,
+             page: int = 0, size: int = 200, q: str | None = None,
+             sort: str | None = None, desc: bool = False):
+    s = st()
+    size = max(1, min(size, 2000))
+    rows, total = s.rows(tab, plugin, page, size, q, sort, desc)
+    for r in rows:
+        try:
+            r["raw"] = json.loads(r["raw"]) if r["raw"] else {}
+        except (TypeError, ValueError):
+            r["raw"] = {}
+    return {"rows": rows, "total": total, "page": page, "size": size}
+
+
+@app.get("/api/row/{rid}")
+def api_row(rid: int):
+    s = st()
+    obj = s.get_raw(rid)
+    if obj is None:
+        raise HTTPException(404, "no such row")
+    return obj
+
+
+@app.get("/api/search")
+def api_search(q: str = Query(..., min_length=1), limit: int = 300, tabs: str | None = None):
+    s = st()
+    tl = [t for t in (tabs or "").split(",") if t]
+    rows = s.search(q, limit=max(1, min(limit, 2000)), tabs=tl or None)
+    for r in rows:
+        try:
+            r["raw"] = json.loads(r["raw"]) if r["raw"] else {}
+        except (TypeError, ValueError):
+            r["raw"] = {}
+        r.pop("text", None)
+    return {"q": q, "count": len(rows), "rows": rows,
+            "engine": "fts5-trigram" if (getattr(s, "fts", False) and len(q) >= 3) else "like"}
+
+
+@app.get("/api/jobs")
+def api_jobs():
+    s = st()
+    jm = STATE.get("jobs")
+    data = jm.status() if jm else {"jobs": s.jobs(), "running": []}
+    data["rows_total"] = s.count()
+    return data
+
+
+@app.post("/api/parse")
+def api_parse(phase: int = 1):
+    jm = STATE.get("jobs")
+    if not jm:
+        raise HTTPException(503, "未初始化")
+    started = jm.start_phase(phase)
+    return {"started": started, "count": len(started)}
+
+
+@app.post("/api/plugin/{plugin}/run")
+def api_run_plugin(plugin: str, extra: str | None = None):
+    jm = STATE.get("jobs")
+    if not jm:
+        raise HTTPException(503, "未初始化")
+    args = [a for a in (extra or "").split() if a]
+    ok = jm.start(plugin, args)
+    if not ok:
+        raise HTTPException(400, "插件不在白名单或已在运行")
+    return {"ok": True, "plugin": plugin}
+
+
+@app.post("/api/deepsearch")
+def api_deepsearch(q: str, max_hits: int = 500):
+    s = st()
+    jm = STATE.get("jobs")
+    image = STATE.get("image")
+    if not image or not jm:
+        raise HTTPException(503, "未初始化")
+    if jm.is_running("deepsearch"):
+        raise HTTPException(409, "已有深挖任务在运行")
+    cancel = threading.Event()
+    STATE["deep_cancel"] = cancel
+
+    def work():
+        s.job_start("deepsearch", "deepsearch", "原始镜像关键字扫描")
+        try:
+            hits = S.scan(image, q, on_progress=lambda p: s.job_progress("deepsearch", p),
+                          cancel=cancel, max_hits=max_hits)
+            n = s.replace_plugin_rows("deepsearch", "deepsearch", hits)
+            s.job_end("deepsearch", "done", n)
+        except Exception as exc:  # noqa: BLE001
+            s.job_end("deepsearch", "error", 0, str(exc)[:1000])
+
+    threading.Thread(target=work, daemon=True, name="deepsearch").start()
+    return {"ok": True, "q": q}
+
+
+@app.post("/api/deepsearch/stop")
+def api_deepsearch_stop():
+    ev = STATE.get("deep_cancel")
+    if ev:
+        ev.set()
+    return {"ok": True}
+
+
+@app.get("/api/export")
+def api_export(plugin: str):
+    s = st()
+    rows, _ = s.rows(None, plugin, 0, 200000, None, "id", False)
+    buf = io.StringIO()
+    writer = None
+    for r in rows:
+        try:
+            obj = json.loads(r["raw"]) if r["raw"] else {}
+        except (TypeError, ValueError):
+            obj = {}
+        if writer is None:
+            writer = csv.DictWriter(buf, fieldnames=list(obj.keys()) or ["raw"])
+            writer.writeheader()
+        writer.writerow({k: v for k, v in obj.items() if k in writer.fieldnames})
+    buf.seek(0)
+    return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
+                             headers={"Content-Disposition": f'attachment; filename="{plugin}.csv"'})
+
+
+@app.post("/api/dumpfiles")
+def api_dumpfiles(pid: int | None = None, virtaddr: str | None = None):
+    """按 PID 或虚拟地址把文件内容导出到 extract/，返回落地目录。"""
+    jm = STATE.get("jobs")
+    if not jm:
+        raise HTTPException(503, "未初始化")
+    args = ["-o", EXTRACT]
+    if pid:
+        args += ["--pid", str(pid)]
+    if virtaddr:
+        args += ["--virtaddr", virtaddr]
+    if not pid and not virtaddr:
+        raise HTTPException(400, "需要 pid 或 virtaddr")
+    ok = jm.start("windows.dumpfiles", args)
+    if not ok:
+        raise HTTPException(400, "dumpfiles 已在运行")
+    return {"ok": True, "outdir": EXTRACT}
+
+
+
+# ---------------- MemProcFS 挂载视图 ----------------
+def _mounter() -> MemProcMounter:
+    m = STATE.get("mounter")
+    if m is None:
+        if not STATE.get("image"):
+            raise HTTPException(503, "未加载镜像")
+        m = MemProcMounter(STATE["image"])
+        STATE["mounter"] = m
+    return m
+
+
+@app.get("/api/mount/status")
+def api_mount_status():
+    if not find_memproc():
+        return {"available": False, "mounted": False,
+                "error": "未找到 MemProcFS.exe（可设环境变量 MEMFORGE_MEMPROCFS）"}
+    m = STATE.get("mounter")
+    return m.status() if m else {"available": True, "mounted": False}
+
+
+@app.post("/api/mount")
+def api_mount(forensic: int = 0, wait: int = 90):
+    try:
+        return _mounter().start(wait=max(10, min(wait, 300)))
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(500, str(exc)) from exc
+
+
+@app.post("/api/mount/stop")
+def api_mount_stop():
+    m = STATE.get("mounter")
+    return m.stop() if m else {"ok": True}
+
+
+@app.get("/api/mount/list")
+def api_mount_list(path: str = ""):
+    return _mounter().listdir(path)
+
+
+@app.get("/api/mount/read")
+def api_mount_read(path: str, max_bytes: int = 262144):
+    r = _mounter().read(path, max_bytes=max(1024, min(max_bytes, 8 * 1024 * 1024)))
+    if isinstance(r, dict) and r.get("ok") is False:
+        raise HTTPException(400, r.get("error", "读取失败"))
+    data = r["data"]
+    name = r["name"]
+    is_text = b"\x00" not in data[:4096]
+    if is_text:
+        return {"ok": True, "name": name, "size": r["size"], "truncated": r["truncated"],
+                "text": data.decode("utf-8", "replace")}
+    return Response(content=data, media_type="application/octet-stream",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+@app.get("/api/extract")
+def api_extract():
+    items = []
+    if os.path.isdir(EXTRACT):
+        for n in sorted(os.listdir(EXTRACT)):
+            p = os.path.join(EXTRACT, n)
+            if os.path.isfile(p):
+                items.append({"name": n, "size": os.path.getsize(p)})
+    return {"dir": EXTRACT, "files": items}
+
+
+@app.get("/")
+def index():
+    return FileResponse(os.path.join(WEB, "index.html"))
+
+
+app.mount("/static", StaticFiles(directory=WEB), name="static")
+
+
+def _pick_image_dialog() -> str | None:
+    """Windows 原生「打开文件」对话框（ctypes 调 comdlg32，不依赖 tkinter）。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except Exception:  # noqa: BLE001
+        return None
+
+    class OPENFILENAMEW(ctypes.Structure):
+        _fields_ = [
+            ("lStructSize", wintypes.DWORD),
+            ("hwndOwner", wintypes.HWND),
+            ("hInstance", wintypes.HINSTANCE),   # 官方文档写「保留不用」，但结构里有，缺它 sizeof 差 8
+            ("lpstrFilter", wintypes.LPCWSTR),
+            ("lpstrCustomFilter", wintypes.LPWSTR),
+            ("nMaxCustFilter", wintypes.DWORD),
+            ("nFilterIndex", wintypes.DWORD),
+            ("lpstrFile", wintypes.LPWSTR),
+            ("nMaxFile", wintypes.DWORD),
+            ("lpstrFileTitle", wintypes.LPWSTR),
+            ("nMaxFileTitle", wintypes.DWORD),
+            ("lpstrInitialDir", wintypes.LPCWSTR),
+            ("lpstrTitle", wintypes.LPCWSTR),
+            ("Flags", wintypes.DWORD),
+            ("nFileOffset", wintypes.WORD),
+            ("nFileExtension", wintypes.WORD),
+            ("lpstrDefExt", wintypes.LPCWSTR),
+            ("lCustData", wintypes.LPARAM),
+            ("lpfnHook", wintypes.LPVOID),
+            ("lpTemplateName", wintypes.LPCWSTR),
+            ("pvReserved", wintypes.LPVOID),
+            ("dwReserved", wintypes.DWORD),
+            ("FlagsEx", wintypes.DWORD),
+        ]
+
+    buf = ctypes.create_unicode_buffer(32768)
+    ofn = OPENFILENAMEW()
+    ofn.lStructSize = ctypes.sizeof(OPENFILENAMEW)
+    flt = ctypes.create_unicode_buffer(
+        "内存镜像\0*.vmem;*.raw;*.dmp;*.lime;*.mem;*.vmsn;*.bin;*.img\0"
+        "所有文件\0*.*\0\0", 512)
+    ofn.lpstrFilter = ctypes.cast(flt, wintypes.LPCWSTR)
+    ofn.lpstrFile = ctypes.cast(buf, wintypes.LPWSTR)
+    ofn.nMaxFile = 32768
+    ofn.lpstrTitle = "MemForge · 选择要分析的内存镜像"
+    home = os.path.expanduser("~")
+    ofn.lpstrInitialDir = os.path.join(home, "Downloads") if os.path.isdir(
+        os.path.join(home, "Downloads")) else home
+    # FILEMUSTEXIST | PATHMUSTEXIST | EXPLORER | NOCHANGEDIR
+    ofn.Flags = 0x00001000 | 0x00000800 | 0x00080000 | 0x00000008
+    try:
+        ok = ctypes.windll.comdlg32.GetOpenFileNameW(ctypes.byref(ofn))
+    except Exception:  # noqa: BLE001
+        return None
+    return buf.value if ok else None
+
+
+def _alert(msg: str) -> None:
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, msg, "MemForge", 0x40)
+    except Exception:  # noqa: BLE001
+        print(msg, flush=True)
+
+
+def _open_browser(url: str) -> bool:
+    """优先 os.startfile（ShellExecute → 系统默认浏览器），失败再退 webbrowser。"""
+    try:
+        os.startfile(url)  # noqa: S606  (Windows only)
+        return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import webbrowser
+        return bool(webbrowser.open(url))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def main() -> None:
+    argv = list(sys.argv[1:])
+
+    # 支持把镜像文件直接拖到 exe 图标上：第一个非选项参数且文件存在 → 当镜像
+    dropped = None
+    if argv and not argv[0].startswith("-") and os.path.isfile(argv[0]):
+        dropped = argv[0]
+        argv = argv[1:]
+
+    ap = argparse.ArgumentParser(description="MemForge 内存镜像取证分析工具")
+    ap.add_argument("--image", help="内存镜像路径（.vmem/.raw/.dmp/.lime）")
+    ap.add_argument("--db", help="复用已解析的 .db（可省略 --image）")
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--workers", type=int, default=4, help="并发跑 Vol3 插件的进程数")
+    ap.add_argument("--vol", default=None, help="vol.exe 路径（默认自动探测）")
+    ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--autostart", type=int, default=1, help="启动后自动跑 phase1；0=不跑")
+    ap.add_argument("--data", default=None, help="数据目录（默认 %LOCALAPPDATA%\\MemForge）")
+    args = ap.parse_args(argv)
+
+    image = args.image or dropped
+    if not image and not args.db:
+        print("[MemForge] 没有指定镜像，弹出文件选择框…", flush=True)
+        image = _pick_image_dialog()
+        if not image:
+            print("[MemForge] 已取消，退出。", flush=True)
+            return
+
+    if args.data:
+        global DATA, EXTRACT
+        DATA = os.path.join(args.data, "data")
+        EXTRACT = os.path.join(args.data, "extract")
+    init_state(image, args.db, args.workers, args.vol)
+    if args.autostart and STATE.get("jobs"):
+        STATE["jobs"].start_phase(1)
+        threading.Thread(target=_auto_phase2, args=(STATE["jobs"], STATE["store"]),
+                         daemon=True, name="auto-phase2").start()
+
+    import uvicorn
+    url = f"http://{args.host}:{args.port}/"
+    print(f"[MemForge] {url}", flush=True)
+    print(f"[MemForge] image={STATE.get('image')}", flush=True)
+    print(f"[MemForge] db={STATE.get('db')}", flush=True)
+
+    if not args.no_browser:
+        def _go():
+            if not _open_browser(url):
+                _alert(f"MemForge 已启动，但没找到默认浏览器。\n\n请手动打开：\n{url}")
+        threading.Timer(1.5, _go).start()
+
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

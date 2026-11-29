@@ -1,0 +1,161 @@
+# MemForge · 内存镜像取证分析
+
+给一个内存镜像（.vmem/.raw/.dmp/.lime），打开浏览器就能：
+**先快后全地解析 → 多标签分类浏览 → 一个搜索框秒搜全量结果 → 搜不到再深挖原始字节**。
+
+Windows 与 Linux 镜像都支持（Windows 走 Volatility3 `windows.*` 全套插件，Linux 走 `linux.*`）。
+
+## 依赖
+
+| 组件 | 版本要求 | 说明 |
+|---|---|---|
+| Python | 3.10+ | 开发/源码运行需要 |
+| [Volatility 3](https://github.com/volatilityfoundation/volatility3) | 2.20+ | `pip install volatility3`，主解析引擎 |
+| [MemProcFS](https://github.com/ufrisk/MemProcFS) | 5.x | 可选，文件系统视图用；需配 [Dokan 2.x](https://github.com/dokan-dev/dokany) |
+| fastapi / uvicorn | 最新 | `pip install fastapi uvicorn` |
+
+```bat
+pip install volatility3 fastapi uvicorn
+set MEMFORGE_MEMPROCFS=D:\tools\MemProcFS\MemProcFS.exe   :: 可选
+python app.py --image "C:\path\Target.vmem"
+```
+
+找不到 vol.exe 时，用环境变量 `MEMFORGE_VOL` 指定，或 `--vol` 参数。
+
+## 怎么启动（三种）
+
+**1. 双击 `MemForge.exe`** —— 弹出 Windows 原生文件框选镜像，选完自动用默认浏览器打开页面。
+（没有参数时不会闪退；取消选择就退出。）
+
+**2. 把镜像文件拖到 `MemForge.exe` 图标上** —— 直接分析，不弹文件框。
+
+**3. 命令行**（开发、批处理、指定参数）：
+
+```bat
+python app.py --image "C:\path\Target.vmem"
+```
+
+浏览器会自动打开 <http://127.0.0.1:8765/>；打不开时会弹窗告诉你地址，手动粘也行。
+
+> 实现细节：`os.startfile(url)`（Windows ShellExecute → 系统默认浏览器），失败再退 `webbrowser`，
+> 都失败才弹 MessageBox。文件框是 ctypes 调 `comdlg32.GetOpenFileNameW`，不依赖 tkinter。
+
+复用已经解析过的库（秒开）：
+
+```bat
+python app.py --db data\Target.vmem-2.00GB.db
+```
+
+常用参数：
+
+| 参数 | 说明 |
+|---|---|
+| `--image` | 镜像路径（必填，除非用 --db） |
+| `--db` | 复用已有 .db（缺省按「文件名-大小GB.db」自动生成） |
+| `--port` | 端口，默认 8765 |
+| `--workers` | 并发跑 Vol3 插件的进程数，默认 4（24 核可上 6-8） |
+| `--vol` | vol.exe 路径；也可用环境变量 `MEMFORGE_VOL` |
+| `--autostart 0` | 打开时不自动解析，只看已有结果 |
+| `--no-browser` | 不自动开浏览器 |
+
+## 界面交互（可拖拽的部分）
+
+| 操作 | 效果 |
+|---|---|
+| 拖动列头右边缘 | 调列宽（每列独立，**自动记住**在 localStorage） |
+| 双击列头分隔线 | 按当前内容自适应这一列宽度 |
+| 拖动顶部标签 | 调整标签顺序（也记住） |
+| 双击顶部标签 | 进入**聚焦模式**：隐藏副栏/搜索框，行高 30→24px，一屏多显示 20% 行；再双击还原 |
+| 点行 | 弹原始 JSON（字段全量，可复制） |
+| 「插件」下拉 | 切换标签下的具体插件。**打开标签时默认选中第一个有数据的插件**（列不会出现空列）；想跨插件看就在下拉里选「（全部插件）」 |
+| 顶栏搜索框回车 | 全库跨标签搜索 |
+| 「深挖镜像」 | 直接扫原始镜像字节 |
+
+## 界面
+
+- **顶部标签**：概览 / 进程 / 网络 / 服务驱动 / 注册表凭据 / 文件 / 注入检测 / 杂项时间线 / 深挖结果
+- **首屏 30 秒**：`info / pslist / pstree / cmdline / netscan / netstat` 先跑，其余后台补，标签上的 `↻` 是还在跑的插件数
+- **表格**：虚拟滚动，几十万行也不卡；点行看原始 JSON；列头点击排序
+- **顶栏搜索框**：回车 = 全库搜索（跨标签），结果在右侧抽屉里，点一条直接看原始记录
+- **「深挖镜像」按钮**：结构化结果搜不到时，直接按字节扫原始镜像（ASCII + UTF-16LE），命中带文件偏移与上下文
+- **插件下拉 / 过滤框**：切到单个插件、在结果里做服务端 LIKE 过滤
+- **导出 CSV**、**重跑本插件**
+
+## 文件系统（MemProcFS 挂载视图）
+
+`文件系统` 标签会把镜像挂成一个盘符（默认找 M: 之后的空闲盘），然后像资源管理器一样翻：
+
+- `M:\sys\proc\proc.txt` — 进程树（含创建/退出时间）
+- `M:\sys\net\netstat.txt` — 网络连接
+- `M:\pid\<PID>\` — `win-cmdline.txt` / `win-path.txt` / `handles` / `modules`
+- `M:\registry\` — 注册表 hive
+- `M:\name\` / `M:\misc\` / `M:\forensic\`
+
+点「挂载 MemProcFS」即可，2GB 镜像实测 **0.5 秒**挂载完成（`-forensic 0`）。
+文本文件点开直接看（超过 256KB 会提示截断），二进制给下载。
+
+需要 Dokan 2.x（本机已装，服务名 `dokan2`）。
+
+**踩过的坑**：
+1. 必须加 `-disable-python`。MemProcFS 会去链外部 Python 3 跑插件子系统；
+   打包后的环境里它找到一个不完整的解释器就 `ModuleNotFoundError: No module named 'encodings'` 直接退出。
+   我们只用文件系统视图，插件子系统关掉最稳。
+2. 子进程环境必须白名单。PyInstaller 的父进程环境里有 `PYTHONHOME`/`PYTHONPATH`，
+   会把这个链带歪。`core/memproc.py:_clean_env()` 只放行 SYSTEMROOT/PATH/TEMP 等十几项。
+3. 不要用 `-forensic 1`：NTFS MFT + timeline 扫描，2GB 镜像 40 分钟都跑不完。
+
+## 架构
+
+```
+app.py            FastAPI 入口 + 路由
+core/volwrap.py   Vol3 子进程封装（-r json，进度解析，超时/错误捕获）
+core/plugins.py   插件→标签映射（windows 33 个 / linux 20 个）
+core/jobs.py      两阶段调度（phase1 首屏 / phase2 全量）+ 并发线程池
+core/db.py        SQLite：artifacts 统一表 + FTS5 trigram 全文索引
+core/scanner.py   原始镜像字节扫描（深挖）
+core/memproc.py   MemProcFS 挂载 + 目录浏览（文件系统标签）
+web/              单页前端（原生 JS，无构建）
+%LOCALAPPDATA%\MemForge\data\<image>.db   每镜像一个库（见下）
+extract/          dumpfiles 导出目录
+```
+
+设计要点：
+
+1. **统一 artefacts 表**：所有插件结果摊平成 `(tab, plugin, pid, name, t, text, raw)`，
+   `text` 是整行所有字段拼接，搜索只查这一列；`raw` 保留原始 JSON 供详情页。
+2. **FTS5 trigram**：支持任意子串（含中文），3 字符以上走索引，短词自动降级 LIKE。
+3. **并发靠多进程**：本机实测 Vol3 的 `--parallelism threads/processes` 会让插件需求验证失败
+   （`Unable to validate ... kernel.layer_name`），所以每个插件一个独立 vol 进程并行。
+4. **进度节流**：vol 的 stderr 每秒能吐几百行 `Progress:`，逐行写库会把 SQLite 拖死；
+   现在 1.5 秒/5% 才落一次。
+
+## 数据存在哪
+
+默认 **`%LOCALAPPDATA%\MemForge\data\`**（形如 `Target.vmem-2.00GB.db`），不在 exe 目录里。
+这样重新打包、换目录、升级 exe 都不会丢已经解析好的库——打开就秒进，不用重跑。
+
+要换位置：`--data D:\my-data` 或复用一个现成库：`--db D:\xxx.db`。
+
+## 已知限制
+
+- `windows.timeliner` 默认不跑（2GB 镜像可能 10 分钟以上），需要时在「杂项时间线」里手动重跑
+- 剪贴板与浏览器历史没有原生 Vol3 插件：这两项靠「文件」标签里的对象 + 深挖搜索间接覆盖
+- `windows.dumpfiles` 需要 PID 或虚拟地址，界面上还没做按钮（可调 `POST /api/dumpfiles?pid=...`）
+- 全镜像深挖要读整个文件（2GB 约 10-20 秒），不建持久索引
+
+## 许可证
+
+本项目代码：**MIT**（见 LICENSE）。
+
+### 第三方组件
+
+- **Volatility 3** 是 **Volatility Software License 1.0 (VSL)**，允许免费使用与修改，
+  但对「执行 Volatility 的软件、解析其结果的 wrapper」有 copyleft 要求 —— 本项目属于此类，
+  因此**以源码形式公开**，满足 VSL 的 Additions 条款。分发衍生版本时同样需要公开源码。
+- **MemProcFS** 是 **AGPL-3.0**。本仓库**不包含**其二进制；自行下载使用即可。
+  如果你把 MemProcFS 打进自己的分发包，需要遵守 AGPL（提供源码/许可声明）。
+- 分析对象的合法性由使用者自行负责。
+
+## 免责声明
+
+内存取证涉及他人数据。请只分析你有权分析的对象（自己的机器、CTF 靶机、授权范围内的取证目标）。

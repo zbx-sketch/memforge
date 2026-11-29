@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MemForge · 内存镜像取证</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="logo">◈</span>
+    <span class="name">MemForge</span>
+    <span class="ver">内存镜像取证分析</span>
+  </div>
+  <div class="meta" id="meta">
+    <span class="chip" id="chip-image">未加载镜像</span>
+    <span class="chip" id="chip-os">—</span>
+    <span class="chip" id="chip-rows">0 行</span>
+  </div>
+  <div class="search-wrap">
+    <input id="q" type="search" placeholder="全量搜索：flag / 进程名 / IP / 路径 / 任意字符串…" autocomplete="off" spellcheck="false">
+    <span class="hint" id="qhint">回车搜索当前标签</span>
+    <button id="btn-deep" title="直接扫描原始镜像字节（含未解析内存），较慢但更全">深挖镜像</button>
+  </div>
+</header>
+
+<nav class="tabs" id="tabs"></nav>
+
+<section class="subbar">
+  <label class="field">
+    <span>插件</span>
+    <select id="plugin"></select>
+  </label>
+  <label class="field grow">
+    <span>过滤</span>
+    <input id="filter" type="search" placeholder="在当前结果里过滤（服务端 LIKE）" autocomplete="off">
+  </label>
+  <button id="btn-export" class="ghost">导出 CSV</button>
+  <button id="btn-reparse" class="ghost">重跑本插件</button>
+  <span class="spacer"></span>
+  <span class="stat" id="stat">—</span>
+</section>
+
+<main class="grid-wrap" id="grid-wrap">
+  <div class="grid-head" id="grid-head"></div>
+  <div class="grid-body" id="grid-body">
+    <div class="grid-spacer" id="grid-spacer"></div>
+    <div class="grid-rows" id="grid-rows"></div>
+  </div>
+  <div class="empty" id="empty">选择上方标签页开始浏览</div>
+</main>
+
+<main class="fs-wrap" id="fsview" hidden>
+  <div class="fs-bar">
+    <button id="fs-mount">挂载 MemProcFS</button>
+    <button id="fs-stop" class="ghost">卸载</button>
+    <span class="crumb" id="fs-crumb">（未挂载）</span>
+    <span class="spacer"></span>
+    <input id="fs-path" placeholder="直接输入路径，如 sys\proc\proc.txt" spellcheck="false">
+    <button id="fs-go" class="ghost">打开</button>
+  </div>
+  <div class="fs-list" id="fs-list"></div>
+</main>
+
+<footer class="status">
+  <span id="status-left">就绪</span>
+  <span class="spacer"></span>
+  <span id="status-right"></span>
+</footer>
+
+<aside class="drawer" id="drawer" hidden>
+  <div class="drawer-head">
+    <strong id="drawer-title">搜索结果</strong>
+    <button class="ghost" id="drawer-close">关闭</button>
+  </div>
+  <div class="drawer-body" id="drawer-body"></div>
+</aside>
+
+<dialog id="detail">
+  <div class="detail-head">
+    <strong id="detail-title">记录详情</strong>
+    <div>
+      <button class="ghost" id="detail-copy">复制 JSON</button>
+      <button class="ghost" id="detail-close">关闭</button>
+    </div>
+  </div>
+  <pre id="detail-body"></pre>
+</dialog>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
