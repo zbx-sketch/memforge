@@ -5,6 +5,8 @@
 
 Windows 与 Linux 镜像都支持（Windows 走 Volatility3 `windows.*` 全套插件，Linux 走 `linux.*`）。
 
+**下载现成 exe（不用装 Python）**：[Releases](https://github.com/zbx-sketch/memforge/releases/latest) → `MemForge-windows-x64.zip` → 解压 → 双击 `MemForge.exe`。
+
 ![主界面](docs/ui-main.png)
 
 > 双击 exe 会先弹文件选择框：![选择镜像](docs/ui-open.png)
