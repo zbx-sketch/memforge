@@ -81,6 +81,16 @@ EXTRACT = os.path.join(_USER_DATA, "extract")
 STATE: dict = {}
 
 
+def _startup_log(msg: str) -> None:
+    """启动过程写日志：双击闪退时黑窗口一闪而过，没有日志根本没法查。"""
+    try:
+        p = os.path.join(_USER_DATA, "startup.log")
+        with open(p, "a", encoding="utf-8") as fh:
+            fh.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+    except OSError:
+        pass
+
+
 # ---------------- 初始化 ----------------
 def db_path_for(image: str) -> str:
     name = os.path.basename(image)
@@ -842,7 +852,8 @@ def _pick_image_dialog() -> str | None:
     try:
         import ctypes
         from ctypes import wintypes
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        _startup_log("dialog import failed: %r" % (exc,))
         return None
 
     class OPENFILENAMEW(ctypes.Structure):
@@ -889,9 +900,19 @@ def _pick_image_dialog() -> str | None:
     ofn.Flags = 0x00001000 | 0x00000800 | 0x00080000 | 0x00000008
     try:
         ok = ctypes.windll.comdlg32.GetOpenFileNameW(ctypes.byref(ofn))
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        _startup_log("dialog exception: %r" % (exc,))
         return None
-    return buf.value if ok else None
+    if not ok:
+        try:
+            err = ctypes.windll.comdlg32.CommDlgExtendedError() & 0xFFFFFFFF
+        except Exception:  # noqa: BLE001
+            err = 0xFFFFFFFF
+        _startup_log("dialog cancelled/failed: CommDlgExtendedError=0x%08x struct=%d bytes"
+                     % (err, ctypes.sizeof(OPENFILENAMEW)))
+        return None
+    _startup_log("dialog picked: " + buf.value)
+    return buf.value if buf.value else None
 
 
 def _alert(msg: str) -> None:
@@ -918,6 +939,7 @@ def _open_browser(url: str) -> bool:
 
 def main() -> None:
     argv = list(sys.argv[1:])
+    _startup_log("start argv=%r frozen=%s" % (argv, bool(getattr(sys, "frozen", False))))
 
     # 支持把镜像文件直接拖到 exe 图标上：第一个非选项参数且文件存在 → 当镜像
     dropped = None
@@ -942,6 +964,12 @@ def main() -> None:
         print("[MemForge] 没有指定镜像，弹出文件选择框…", flush=True)
         image = _pick_image_dialog()
         if not image:
+            _startup_log("no image selected -> show help and exit")
+            _alert("没有选择内存镜像，无法启动。\n\n"
+                   "两种用法：\n"
+                   "1) 把 .vmem / .raw / .dmp / .img 文件直接拖到 MemForge.exe 图标上\n"
+                   "2) 命令行：MemForge.exe --image \"镜像路径\"\n\n"
+                   "（详细日志见 %LOCALAPPDATA%\\MemForge\\startup.log）")
             print("[MemForge] 已取消，退出。", flush=True)
             return
 

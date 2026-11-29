@@ -5,7 +5,10 @@ hidden = []
 for pkg in ("volatility3", "fastapi", "uvicorn", "starlette", "pydantic", "anyio",
             # lsass 凭据提取：pypykatz 及其依赖链（实测 import 会用到的第三方顶层模块）
             "pypykatz", "minikerberos", "minidump", "asn1crypto", "winacl",
-            "unicrypto", "aiowinreg"):
+            "unicrypto", "aiowinreg",
+            # 文件选择对话框走 ctypes.wintypes；延迟 import，PyInstaller 扫不到，
+            # 打包后 from ctypes import wintypes 直接失败 -> 双击无反应（静默退出）
+            "ctypes.wintypes"):
     try:
         hidden += collect_submodules(pkg)
     except Exception:
