@@ -38,6 +38,7 @@
   </label>
   <button id="btn-export" class="ghost">导出 CSV</button>
   <button id="btn-reparse" class="ghost">重跑本插件</button>
+  <button id="btn-crack-all" class="ghost" hidden title="把当前列表里所有哈希一起爆破">爆破全部</button>
   <button id="btn-check-all" class="ghost" hidden title="勾上当前列表里所有可 dump 的对象">全选</button>
   <button id="btn-dump-page" class="ghost" hidden disabled title="dump 勾选的对象">开始 dump</button>
   <span class="spacer"></span>
@@ -89,6 +90,42 @@
     </div>
   </div>
   <pre id="detail-body"></pre>
+</dialog>
+
+<dialog id="crack-dlg">
+  <div class="detail-head">
+    <strong id="crack-title">爆破 NTLM 哈希</strong>
+    <div>
+      <button class="ghost" id="crack-close">关闭</button>
+    </div>
+  </div>
+  <div class="crack-body">
+    <div id="crack-targets" class="crack-targets"></div>
+
+    <div class="crack-row">
+      <span class="crack-lbl">字典</span>
+      <div class="crack-modes">
+        <label><input type="radio" name="crack-mode" value="builtin" checked> 内置 131 条 + 用户名变体</label>
+        <label><input type="radio" name="crack-mode" value="text"> 自己给密码</label>
+        <label><input type="radio" name="crack-mode" value="file"> 字典文件</label>
+      </div>
+    </div>
+    <textarea id="crack-text" rows="4" placeholder="每行一个候选密码（也可用逗号分隔）" hidden></textarea>
+    <input id="crack-path" placeholder="字典文件绝对路径，例如 D:\tools\wordlists\rockyou.txt" hidden>
+
+    <div class="crack-row">
+      <span class="crack-lbl">验证</span>
+      <input id="crack-check-pwd" placeholder="已经猜到密码？直接输进来验证（比爆破快得多）">
+      <button class="ghost" id="crack-check-run">验证</button>
+      <span id="crack-check-out"></span>
+    </div>
+
+    <div class="crack-actions">
+      <button id="crack-run">开始爆破</button>
+      <span id="crack-status"></span>
+    </div>
+    <div id="crack-result"></div>
+  </div>
 </dialog>
 
 <script src="/static/app.js"></script>

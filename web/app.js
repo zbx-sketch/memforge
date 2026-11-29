@@ -103,6 +103,130 @@ function renderTabs() {
   }
 }
 
+// ---------------- 哈希爆破 / LSA 解码 ----------------
+let CRACK_TARGETS = [];
+
+function openCrack(targets, title) {
+  CRACK_TARGETS = targets || [];
+  $('#crack-title').textContent = title || ('爆破 NTLM 哈希（' + CRACK_TARGETS.length + ' 个）');
+  $('#crack-targets').innerHTML = CRACK_TARGETS.map((t) =>
+    '<div class="t"><span class="u">' + esc(t.user || '(无名)') + '</span>' +
+    '<span class="h">' + esc(t.hash || '') + '</span></div>').join('');
+  $('#crack-result').innerHTML = '';
+  $('#crack-status').textContent = '';
+  $('#crack-check-out').textContent = '';
+  $('#crack-check-pwd').value = '';
+  $('#crack-dlg').showModal();
+}
+
+function crackMode() {
+  const el = document.querySelector('input[name="crack-mode"]:checked');
+  return el ? el.value : 'builtin';
+}
+
+function syncCrackMode() {
+  const m = crackMode();
+  $('#crack-text').hidden = m !== 'text';
+  $('#crack-path').hidden = m !== 'file';
+}
+
+async function runCrack() {
+  if (!CRACK_TARGETS.length) return;
+  const btn = $('#crack-run');
+  const st = $('#crack-status');
+  btn.disabled = true;
+  st.textContent = '爆破中…';
+  try {
+    const res = await fetch('/api/crack', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        targets: CRACK_TARGETS,
+        mode: crackMode(),
+        text: $('#crack-text').value,
+        path: $('#crack-path').value.trim(),
+      }),
+    });
+    const j = await res.json();
+    if (!res.ok) throw new Error(j.detail || ('HTTP ' + res.status));
+    renderCrackResult(j);
+    st.textContent = '试了 ' + j.tried.toLocaleString() + ' 条 · ' + j.speed.toLocaleString() +
+      ' hash/s · ' + j.elapsed + 's · 命中 ' + j.cracked + ' 个';
+  } catch (e) {
+    st.textContent = '';
+    alert('爆破失败：' + e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderCrackResult(j) {
+  const hits = (j.results || []).filter((r) => r.cracked);
+  const miss = (j.results || []).filter((r) => !r.cracked && r.hash);
+  let html = '';
+  if (hits.length) {
+    html += hits.map((r) =>
+      '<div class="crack-hit"><span class="u">' + esc(r.user || '(无名)') + '</span>' +
+      '<span class="p">' + esc(r.password === '' ? '(空密码)' : r.password) + '</span></div>').join('');
+  }
+  if (miss.length) {
+    html += '<div class="crack-miss">没破出来 ' + miss.length + ' 个：' +
+      miss.map((r) => esc(r.user || r.hash.slice(0, 8))).join('、') +
+      '<br>字典里没有对应明文。<b>NTLM 是不可逆的</b>，只能靠字典或猜；' +
+      '可以换更大的字典（rockyou 1400 万条），或用上面的「验证」直接试已知密码。</div>';
+  }
+  if (!hits.length && !miss.length) {
+    html = '<div class="crack-miss">没有可爆破的哈希（全为空或格式不对）。</div>';
+  }
+  $('#crack-result').innerHTML = html;
+}
+
+async function runCheck() {
+  const pwd = $('#crack-check-pwd').value;
+  const out = $('#crack-check-out');
+  if (!CRACK_TARGETS.length) return;
+  out.textContent = '…';
+  try {
+    const res = await fetch('/api/crack/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: pwd, hashes: CRACK_TARGETS.map((t) => t.hash) }),
+    });
+    const j = await res.json();
+    if (!res.ok) throw new Error(j.detail || ('HTTP ' + res.status));
+    out.innerHTML = j.match
+      ? '<span style="color:#7fe3a0">✓ 匹配（NTLM ' + esc(j.ntlm) + '）</span>'
+      : '<span style="color:var(--warn)">✗ 不匹配</span> <span style="opacity:.6">NTLM ' + esc(j.ntlm) + '</span>';
+  } catch (e) {
+    out.textContent = '失败：' + e.message;
+  }
+}
+
+async function decodeLsa(hexstr, label) {
+  try {
+    const res = await fetch('/api/lsa/decode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hex: hexstr }),
+    });
+    const j = await res.json();
+    if (!res.ok) throw new Error(j.detail || ('HTTP ' + res.status));
+    $('#detail-title').textContent = 'LSA 机密解码 — ' + (label || '');
+    $('#detail-body').innerHTML = '<div class="crack-body">' +
+      '<div class="crack-targets"><div class="t"><span class="u">' + esc(label || '') + '</span>' +
+      '<span class="h">' + esc(j.encoding || '') + ' · ' + j.length + ' 字节</span></div></div>' +
+      (j.text
+        ? '<div class="crack-hit"><span class="u">明文</span><span class="p">' + esc(j.text) + '</span></div>'
+        : '<div class="crack-miss">解不出可读文本，可能是二进制机密（句柄、证书等）。<br>原始字节：<code>' +
+          esc((j.body_hex || '').slice(0, 200)) + '</code></div>') +
+      '</div>';
+    $('#detail-copy').onclick = () => navigator.clipboard.writeText(j.text || j.body_hex || '');
+    $('#detail').showModal();
+  } catch (e) {
+    alert('解码失败：' + e.message);
+  }
+}
+
 function showSymbolError(err) {
   const el = $('#banner');
   if (!err) { el.hidden = true; return; }
@@ -364,6 +488,7 @@ function renderRows() {
   }
   layer.innerHTML = out.join('');
   updateDumpBar();
+  updateCrackBar();
   const nodes = layer.querySelectorAll('.row');
   for (const el of nodes) {
     el.onclick = () => showDetail(Number(el.dataset.id));
@@ -450,6 +575,15 @@ function hasDumpables() {
   return dumpableRows().length > 0;
 }
 
+function updateCrackBar() {
+  const btn = $('#btn-crack-all');
+  if (!btn) return;
+  const isHash = /hashdump/i.test(S.plugin || '');
+  const pool = isHash ? S.rows.filter((r) => r.raw && r.raw.nthash) : [];
+  btn.hidden = pool.length === 0;
+  if (pool.length) btn.textContent = '爆破全部 (' + pool.length + ')';
+}
+
 function updateDumpBar() {
   const btn = $('#btn-dump-page');
   const allBtn = $('#btn-check-all');
@@ -517,6 +651,7 @@ async function toggleAllChecked() {
   for (const r of dumpableRows()) S.checked.add(r.id);
   renderRows();
   updateDumpBar();
+  updateCrackBar();
 }
 
 async function doBatchDump() {
@@ -588,6 +723,37 @@ async function showDetail(id) {
     const o = await api('/api/row/' + id);
     $('#detail-title').textContent = '记录 #' + id;
     $('#detail-body').textContent = JSON.stringify(o, null, 2);
+    const r = S.rows.find((x) => x.id === id);
+    const plugin = (r && r.plugin) || '';
+    let extra = '';
+    if (/hashdump/i.test(plugin) && o.nthash) {
+      extra = '<button class="ghost" id="detail-crack">爆破这个哈希</button>';
+    } else if (/lsadump/i.test(plugin) && (o.Hex || o.Secret)) {
+      extra = '<button class="ghost" id="detail-decode">解码这个机密</button>';
+    }
+    if (extra) {
+      const head = document.querySelector('#detail .detail-head > div');
+      const old = document.getElementById('detail-extra');
+      if (old) old.remove();
+      const wrap = document.createElement('span');
+      wrap.id = 'detail-extra';
+      wrap.innerHTML = extra;
+      head.insertBefore(wrap, head.firstChild);
+      if (o.nthash) {
+        $('#detail-crack').onclick = () => {
+          $('#detail').close();
+          openCrack([{ user: o.User || '', hash: o.nthash }]);
+        };
+      } else {
+        $('#detail-decode').onclick = () => {
+          $('#detail').close();
+          decodeLsa(o.Hex || o.Secret, o.Key || '');
+        };
+      }
+    } else {
+      const old = document.getElementById('detail-extra');
+      if (old) old.remove();
+    }
     $('#detail').showModal();
     $('#detail-copy').onclick = () => navigator.clipboard.writeText(JSON.stringify(o, null, 2));
   } catch (e) { alert('读取失败：' + e.message); }
@@ -595,6 +761,18 @@ async function showDetail(id) {
 $('#detail-close').onclick = () => $('#detail').close();
 $('#btn-dump-page').onclick = doBatchDump;
 $('#btn-check-all').onclick = toggleAllChecked;
+$('#crack-close').onclick = () => $('#crack-dlg').close();
+$('#btn-crack-all').onclick = () => {
+  const pool = S.rows.filter((r) => r.raw && r.raw.nthash)
+    .map((r) => ({ user: r.raw.User || '', hash: r.raw.nthash }));
+  if (pool.length) openCrack(pool, '爆破全部 ' + pool.length + ' 个哈希');
+};
+$('#crack-run').onclick = runCrack;
+$('#crack-check-run').onclick = runCheck;
+$('#crack-check-pwd').addEventListener('keydown', (e) => { if (e.key === 'Enter') runCheck(); });
+for (const el of document.querySelectorAll('input[name="crack-mode"]')) {
+  el.addEventListener('change', syncCrackMode);
+}
 
 $('#q').addEventListener('keydown', async (ev) => {
   if (ev.key !== 'Enter') return;

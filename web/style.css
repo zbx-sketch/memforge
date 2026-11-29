@@ -262,3 +262,41 @@ body.focus .row .cell { line-height: 24px; }
   accent-color: var(--acc);
 }
 .cell.chk.head { cursor: default; }
+
+/* ---- 哈希爆破弹窗 ---- */
+#crack-dlg { width: min(820px, 78vw); }
+.crack-body { padding: 14px 16px 18px; display: flex; flex-direction: column; gap: 10px; }
+.crack-targets { display: flex; flex-direction: column; gap: 4px; }
+.crack-targets .t {
+  display: flex; gap: 10px; align-items: baseline;
+  padding: 6px 9px; background: #131c26; border: 1px solid var(--line); border-radius: 5px;
+  font: 12px/1.5 Consolas, monospace;
+}
+.crack-targets .t .u { color: var(--acc); flex: 0 0 120px; font-family: inherit; }
+.crack-targets .t .h { color: #cfe3f5; word-break: break-all; }
+.crack-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.crack-lbl { color: var(--dim); font-size: 12px; flex: 0 0 34px; }
+.crack-modes { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; }
+.crack-modes label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+#crack-text, #crack-path, #crack-check-pwd {
+  background: #0e1620; border: 1px solid var(--line); color: var(--fg);
+  border-radius: 5px; padding: 7px 9px; font: 12px/1.5 Consolas, monospace;
+}
+#crack-text { resize: vertical; }
+#crack-check-pwd { flex: 1 1 240px; }
+.crack-actions { display: flex; align-items: center; gap: 12px; margin-top: 2px; }
+#crack-run {
+  background: var(--acc); color: #06131f; border: 0; border-radius: 5px;
+  padding: 8px 18px; font-size: 13px; cursor: pointer;
+}
+#crack-run:disabled { opacity: .55; cursor: default; }
+#crack-status { color: var(--dim); font-size: 12px; }
+#crack-result { margin-top: 6px; }
+.crack-hit {
+  display: flex; gap: 10px; align-items: baseline; padding: 7px 10px; margin-bottom: 5px;
+  background: #12261a; border: 1px solid #2c5a3a; border-radius: 5px; font-size: 13px;
+}
+.crack-hit .u { color: var(--acc); flex: 0 0 120px; }
+.crack-hit .p { color: #7fe3a0; font-family: Consolas, monospace; word-break: break-all; }
+.crack-miss { color: var(--dim); font-size: 13px; line-height: 1.8; }
+.crack-miss b { color: var(--warn, #e0b64a); }

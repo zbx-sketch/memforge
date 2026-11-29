@@ -248,6 +248,51 @@ def st() -> Store:
     return STATE["store"]
 
 
+# ---------------- 哈希爆破 / LSA 解码 ----------------
+@app.post("/api/crack/check")
+def api_crack_check(payload: dict):
+    """单密码校验：算 NTLM 再比对，CTF 里猜密码时最快。"""
+    from core import crack as C
+    pwd = payload.get("password") or ""
+    hashes = [str(h) for h in (payload.get("hashes") or [])]
+    if not hashes:
+        raise HTTPException(400, "缺少 hashes")
+    out = C.check_one(pwd, hashes)
+    out["ok"] = out.get("match", False)
+    return out
+
+
+@app.post("/api/crack")
+def api_crack(payload: dict):
+    """按字典爆破 NTLM。targets: [{user, hash}]。"""
+    from core import crack as C
+    targets = payload.get("targets") or []
+    if not targets:
+        raise HTTPException(400, "缺少 targets")
+    mode = payload.get("mode") or "builtin"
+    text = payload.get("text") or ""
+    path = payload.get("path") or ""
+    names = [t.get("user") or "" for t in targets]
+    words, note = C.build_words(mode, text=text, path=path, target_names=names)
+    if not words:
+        raise HTTPException(400, "候选字典是空的：%s" % note)
+    limit = int(payload.get("limit") or 3_000_000)
+    if len(words) > limit:
+        words = words[:limit]
+        note += "；已截断到 %d 条" % limit
+    res = C.crack_ntlm(targets, words)
+    res["dict_note"] = note
+    return res
+
+
+@app.post("/api/lsa/decode")
+def api_lsa_decode(payload: dict):
+    """把 lsadump 的 Hex（或 Secrets 列）解成可读文本。"""
+    from core import crack as C
+    hexstr = payload.get("hex") or payload.get("secret") or ""
+    return C.decode_lsa_secret(hexstr)
+
+
 @app.get("/api/meta")
 def api_meta():
     s = st()
