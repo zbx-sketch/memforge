@@ -497,7 +497,7 @@ def main() -> None:
     ap.add_argument("--vol", default=None, help="vol.exe 路径（默认自动探测）")
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--autostart", type=int, default=1, help="启动后自动跑 phase1；0=不跑")
-    ap.add_argument("--data", default=None, help="数据目录（默认 %LOCALAPPDATA%\\MemForge）")
+    ap.add_argument("--data", default=None, help="数据目录（默认 %%LOCALAPPDATA%%\\MemForge）")
     args = ap.parse_args(argv)
 
     image = args.image or dropped

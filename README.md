@@ -5,6 +5,12 @@
 
 Windows 与 Linux 镜像都支持（Windows 走 Volatility3 `windows.*` 全套插件，Linux 走 `linux.*`）。
 
+![主界面](docs/ui-main.png)
+
+> 双击 exe 会先弹文件选择框：![选择镜像](docs/ui-open.png)
+>
+> 上图实测对象：Win7SP1 x64 的 2GB `.vmem`，8 个标签共 13,149 行。
+
 ## 依赖
 
 | 组件 | 版本要求 | 说明 |

@@ -11,8 +11,9 @@ for pkg in ("volatility3", "fastapi", "uvicorn", "starlette", "pydantic", "anyio
 import os as _os
 
 datas = [("web", "web")]
-_mp = _os.environ.get("MEMPROCFS_DIR", r"D:\tools\MemProcFS")
-if _os.path.isdir(_mp):
+# 想一起打包 MemProcFS（注意 AGPL 分发义务）：设 MEMPROCFS_DIR 指向它的安装目录
+_mp = _os.environ.get("MEMPROCFS_DIR", "")
+if _mp and _os.path.isdir(_mp):
     datas.append((_mp, "MemProcFS"))
 # 关键：Vol3 靠扫描目录 import 插件，PyInstaller 把 .py 编进 PYZ 后目录里没有文件，
 # 会导致 "invalid choice windows.info (choose from )"，所以把源码一并作为数据带上
