@@ -6,7 +6,9 @@ __pycache__/
 *.py[cod]
 
 # 解析出来的数据（每个都是几百 MB，绝不入库）
-data/
+# 例外：内置词表要随仓库走，否则 CI 打包和 clone 出来的 build 都没有 rockyou
+data/*
+!data/rockyou.txt.gz
 extract/
 *.db
 *.db-wal
