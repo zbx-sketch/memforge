@@ -473,8 +473,13 @@ function buildCols(rows) {
     }
   }
   const pref = ['PID', 'ImageFileName', 'Name', 'Process', 'CreateTime', 'LocalAddr', 'ForeignAddr',
-    'State', 'Offset(V)', 'Offset(P)', 'Offset', 'Variable', 'Value'];
-  const minHit = Math.max(3, Math.floor(rows.slice(0, 400).length * 0.12));
+    'State', 'Offset(V)', 'Offset(P)', 'Offset', 'Variable', 'Value',
+    'Item', 'Decoded', 'Data'];
+  // 结果集很小时（lsadump 只有 2 行、cachedump 只有 1 行这类），原来的
+  // minHit = max(3, n*0.12) 会把所有列都滤掉 → 表头空、表格也空。
+  // 少于 25 行时降到 1，保证至少能出列。
+  const nSample = Math.min(rows.length, 400);
+  const minHit = nSample < 25 ? 1 : Math.max(3, Math.floor(nSample * 0.12));
   const keys = [...score.keys()].filter((k) => score.get(k) >= minHit || pref.includes(k));
   keys.sort((a, b) => {
     const ia = pref.indexOf(a), ib = pref.indexOf(b);

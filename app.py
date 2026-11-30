@@ -78,7 +78,7 @@ _USER_DATA = _user_data_dir()
 DATA = os.path.join(_USER_DATA, "data")
 EXTRACT = os.path.join(_USER_DATA, "extract")
 
-VERSION = "2.0.3"
+VERSION = "2.0.4"
 
 STATE: dict = {}
 
@@ -615,6 +615,22 @@ def api_rows(tab: str | None = None, plugin: str | None = None,
             r["raw"] = json.loads(r["raw"]) if r["raw"] else {}
         except (TypeError, ValueError):
             r["raw"] = {}
+    # lsadump 的 Data 是一串 hex（LSA secret 的原始字节，Vol2 原样吐出来）。
+    # 不额外点按钮就该看到明文，这里直接解一次塞进同一行，前端会多出一列「Decoded」。
+    for r in rows:
+        raw = r.get("raw") or {}
+        data = raw.get("Data")
+        if isinstance(data, str) and len(data) >= 16 and raw.get("Item"):
+            try:
+                from core import crack as _C
+                d = _C.decode_lsa_secret(data)
+                if d.get("text"):
+                    raw["Decoded"] = d["text"]
+                elif d.get("body_bytes"):
+                    raw["Decoded"] = "（%d 字节二进制，需 %s 解密）" % (
+                        d["body_bytes"], raw.get("Item") or "对应算法")
+            except Exception:  # noqa: BLE001
+                pass
     # 网络 / 注入 / 杂项的行只有 PID，补上进程名（不改库，只在返回时拼）
     if rows and "PID" in (rows[0].get("raw") or {}) and not {"Name", "Process"} & set(rows[0]["raw"]):
         pm = _pid_name_map(s)

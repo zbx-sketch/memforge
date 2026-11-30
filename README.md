@@ -504,6 +504,51 @@ volatility_2.6_win64_standalone.exe -f memory.img --profile=Win2003SP1x86 filesc
 
 ## 更新日志
 
+### v2.0.4
+
+**修两个让「LSA 密钥」白屏的 bug**（OtterCTF 的 `lsadump` 一行都看不到）
+
+**① 前端：少于 3 行的结果集，所有列都被过滤掉**
+
+`buildCols()` 里原来是：
+
+```js
+const minHit = Math.max(3, Math.floor(rows.slice(0, 400).length * 0.12));
+const keys = [...score.keys()].filter((k) => score.get(k) >= minHit || pref.includes(k));
+```
+
+`lsadump` 只有 2 行 → `minHit = max(3, 0) = 3` → 每个字段的出现次数都是 2 < 3
+→ **所有列被滤掉** → 表头空、表格全空，但状态栏还写着「2 行 · 已载入 2」。
+`cachedump` 只有 1 行时更明显。改成：
+
+```js
+const nSample = Math.min(rows.length, 400);
+const minHit = nSample < 25 ? 1 : Math.max(3, Math.floor(nSample * 0.12));
+```
+
+**② 后端：LSA secret 只给 hex，不给明文**
+
+Vol2 的 `lsadump` 吐的是 `{Item: "DefaultPassword", Data: "28000000...4d006f00..."}`，
+界面原样显示 128 个 hex 字符，得自己拿计算器看 `4d 00 6f 00 72 00 74 00 79 00` 是什么。
+
+现在 `api_rows` 会调 `decode_lsa_secret()` 自动解一遍，多出一列 **Decoded**：
+
+| Item | Decoded | Data |
+|---|---|---|
+| DefaultPassword | **MortyIsReallyAnOtter** | 28000000... |
+| DPAPI_SYSTEM | （44 字节二进制，需 DPAPI_SYSTEM 解密） | 2c000000... |
+
+解码规则：DWORD `declared` 长度 + 跳过 12 字节头 + 后面按 UTF-16LE 试解；
+解不出可读文本时退回显示「N 字节二进制」，不会像之前那样吐乱码。
+
+**实测（OtterCTF.vmem / Vol2 后端）**
+
+```
+Item            Decoded                                Data
+DefaultPassword MortyIsReallyAnOtter                    280000000000000000000000000000004d006f0072...
+DPAPI_SYSTEM    （44 字节二进制，需 DPAPI_SYSTEM 解密）  2c0000000000000000000000000000000100000036...
+```
+
 ### v2.0.3
 
 **修「好多东西都解析不出来」**（OtterCTF.vmem 这类镜像）
