@@ -504,6 +504,51 @@ volatility_2.6_win64_standalone.exe -f memory.img --profile=Win2003SP1x86 filesc
 
 ## 更新日志
 
+### v2.0.5
+
+**① 修「爆破全部」按钮消失**
+
+`updateCrackBar()` 判断的是 `r.raw.nthash`（Vol3 的字段名），但 **Vol2 的 `hashdump`
+只输出一列 `Hash`**，值是 pwdump 整行：
+
+```
+{"Hash": "Rick:1000:aad3b435b51404eeaad3b435b51404ee:518172d012f97d3a8fcc089615283940:::"}
+```
+
+于是 `pool.length === 0` → 按钮 hidden。OtterCTF 这类 Vol2 镜像上，3 行哈希摆在那儿
+却一个爆破入口都没有。
+
+现在统一成 `crackEntries(raw)`，两种格式都认：Vol3 的 `{User, RID, NTHash}` 和
+Vol2 的 `{Hash: "user:rid:lm:nt:::"}`（按 `:` 切第 4 段）。四处调用（按钮显示、
+单行爆破、批量爆破、详情面板）全走这一个函数。
+
+**② 新增「编解码」**
+
+工具栏多一个按钮，支持 15 种：
+
+| 类别 | 算法 |
+|---|---|
+| 编码 | Base64 / Base64 URL 安全 / Base32 / Hex / Hex Dump（带偏移和 ASCII 列）|
+| 文本编码 | UTF-16LE / UTF-16BE / URL 百分号 / HTML 实体 / ROT13 |
+| 单向哈希 | MD5 / SHA1 / SHA256 / **NTLM** / CRC32 |
+
+- 解码结果优先按 utf-8 → utf-16-le → gbk → latin-1 试，能读出 85% 可打印字符才当文本，
+  否则给 hex，不硬塞乱码。
+- UTF-16 解码会按 4 字符对齐截断（少一个 `00` 时不吐 U+FFFD）。
+- 打开时自动把当前表格首行的 `Data` / `Hash` / `Value` 带进输入框，
+  省得从表格复制粘贴。
+- 切算法/切模式自动重算，结果可一键复制。
+
+**实测**
+
+```
+base64  decode  TW9ydHlJc1JlYWxseUFuT3R0ZXI=            → MortyIsReallyAnOtter
+hex     decode  4d6f72747949735265616c6c79416e4f74746572 → MortyIsReallyAnOtter
+utf16le decode  4d006f00...72 00（80 字符）             → MortyIsReallyAnOtter
+ntlm    encode  anxinqi                                 → 7f21caca5685f10d9e849cc84c340528
+md5     encode  anxinqi                                 → ec01d1f3ce57de74460a1c2764a1728f
+```
+
 ### v2.0.4
 
 **修两个让「LSA 密钥」白屏的 bug**（OtterCTF 的 `lsadump` 一行都看不到）

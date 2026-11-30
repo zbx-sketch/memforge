@@ -78,7 +78,7 @@ _USER_DATA = _user_data_dir()
 DATA = os.path.join(_USER_DATA, "data")
 EXTRACT = os.path.join(_USER_DATA, "extract")
 
-VERSION = "2.0.4"
+VERSION = "2.0.5"
 
 STATE: dict = {}
 
@@ -382,6 +382,127 @@ def api_crack(payload: dict):
     res = C.crack_ntlm(targets, words)
     res["dict_note"] = (note + "；" if note else "") + note2 + "（纯 Python 后端）"
     return res
+
+
+@app.post("/api/codec")
+def api_codec(payload: dict):
+    """编解码 / 单向哈希。CTF 里 90% 的「这串是什么」都靠它。
+
+    algo: base64 / base64url / base32 / hex / hexdump / url / html / rot13 /
+          utf16le / utf16be / utf8 / md5 / sha1 / sha256 / ntlm / crc32
+    mode: encode / decode（md5/sha1/sha256/ntlm/crc32 只有 encode 语义）
+    """
+    import base64 as _b64
+    import binascii
+    import hashlib
+    import html as _html
+    import urllib.parse as _up
+
+    text = payload.get("text")
+    if text is None:
+        text = ""
+    text = str(text)
+    algo = str(payload.get("algo") or "base64").lower()
+    mode = str(payload.get("mode") or "encode").lower()
+    out = {"ok": True, "algo": algo, "mode": mode, "input_bytes": len(text.encode("utf-8", "replace"))}
+
+    try:
+        if algo == "base64":
+            if mode == "decode":
+                raw = _b64.b64decode(text + "=" * (-len(text) % 4), validate=False)
+                out["bytes"] = len(raw)
+                out["text"] = _try_text(raw)
+                out["hex"] = raw[:256].hex()
+            else:
+                out["text"] = _b64.b64encode(text.encode("utf-8")).decode()
+        elif algo == "base64url":
+            if mode == "decode":
+                raw = _b64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+                out["bytes"] = len(raw)
+                out["text"] = _try_text(raw)
+                out["hex"] = raw[:256].hex()
+            else:
+                out["text"] = _b64.urlsafe_b64encode(text.encode("utf-8")).decode()
+        elif algo == "base32":
+            if mode == "decode":
+                raw = _b64.b32decode(text.upper() + "=" * (-len(text) % 8), casefold=True)
+                out["bytes"] = len(raw)
+                out["text"] = _try_text(raw)
+                out["hex"] = raw[:256].hex()
+            else:
+                out["text"] = _b64.b32encode(text.encode("utf-8")).decode()
+        elif algo in ("hex", "hexdump"):
+            if mode == "decode":
+                clean = "".join(ch for ch in text if ch in "0123456789abcdefABCDEF")
+                if len(clean) % 2:
+                    clean = clean[:-1]
+                raw = bytes.fromhex(clean)
+                out["bytes"] = len(raw)
+                out["text"] = _try_text(raw)
+                out["hex"] = raw[:256].hex()
+            else:
+                raw = text.encode("utf-8")
+                out["text"] = raw.hex()
+                if algo == "hexdump":
+                    out["text"] = "\n".join(
+                        "%08x  %s  %s" % (i, " ".join("%02x" % b for b in raw[i:i + 16]),
+                                          "".join(chr(b) if 32 <= b < 127 else "." for b in raw[i:i + 16]))
+                        for i in range(0, len(raw), 16))
+        elif algo == "url":
+            out["text"] = (_up.unquote(text) if mode == "decode" else _up.quote(text, safe=""))
+        elif algo == "html":
+            out["text"] = (_html.unescape(text) if mode == "decode" else _html.escape(text))
+        elif algo == "rot13":
+            import codecs
+            out["text"] = codecs.encode(text, "rot13")
+        elif algo in ("utf16le", "utf16be"):
+            if mode == "decode":
+                clean = "".join(ch for ch in text if ch in "0123456789abcdefABCDEF")
+                # UTF-16 是 2 字节一个码元，hex 要用 4 个字符表示。
+                # 不是 4 的倍数说明输入被截断了（常见：末尾少一个 00），
+                # 直接按 4 对齐截短，否则 decode('utf-16-le') 会吐一个 U+FFFD。
+                if len(clean) % 4:
+                    clean = clean[:len(clean) // 4 * 4]
+                raw = bytes.fromhex(clean)
+                out["bytes"] = len(raw)
+                enc = "utf-16-le" if algo == "utf16le" else "utf-16-be"
+                try:
+                    out["text"] = raw.decode(enc, "replace").rstrip("\x00")
+                except Exception:  # noqa: BLE001
+                    out["text"] = _try_text(raw)
+                out["hex"] = raw[:256].hex()
+            else:
+                enc = "utf-16-le" if algo == "utf16le" else "utf-16-be"
+                out["text"] = text.encode(enc).hex()
+        elif algo in ("md5", "sha1", "sha256", "ntlm", "crc32"):
+            raw = text.encode("utf-8")
+            if algo == "ntlm":
+                from core import crack as _C
+                out["text"] = _C.ntlm(text)
+            elif algo == "crc32":
+                out["text"] = "%08x" % (binascii.crc32(raw) & 0xFFFFFFFF)
+            else:
+                out["text"] = hashlib.new(algo, raw).hexdigest()
+        else:
+            return {"ok": False, "error": "不认识的算法：%s" % algo}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc), "algo": algo, "mode": mode}
+    return out
+
+
+def _try_text(raw: bytes) -> str:
+    """尽量把字节解成可读文本；解不出就给十六进制。"""
+    if not raw:
+        return ""
+    for enc in ("utf-8", "utf-16-le", "gbk", "latin-1"):
+        try:
+            s = raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+        printable = sum(1 for ch in s if ch.isprintable() or ch in "\r\n\t")
+        if printable >= len(s) * 0.85:
+            return s
+    return raw.hex()
 
 
 @app.post("/api/lsa/decode")

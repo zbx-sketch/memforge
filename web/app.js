@@ -106,6 +106,32 @@ function renderTabs() {
 // ---------------- 哈希爆破 / LSA 解码 ----------------
 let CRACK_TARGETS = [];
 
+// 从一行 raw 里抽出可爆破的 {user, hash}。两种后端格式都认：
+//   Vol3 windows.hashdump → {User, RID, LMHash, NTHash}
+//   Vol2 hashdump         → {Hash: "Administrator:500:aad3b...:31d6cfe0...:::"}
+function crackEntries(o) {
+  const out = [];
+  if (!o) return out;
+  const nt = o.NTHash || o.nthash;
+  if (nt) {
+    out.push({ user: o.User || o.Name || o.Username || '', rid: o.RID, hash: String(nt).toLowerCase() });
+    return out;
+  }
+  const raw = o.Hash || o.hash;
+  if (typeof raw === 'string' && raw.indexOf(':') >= 0) {
+    const p = raw.split(':');
+    if (p.length >= 4 && p[3]) {
+      out.push({ user: p[0], rid: p[1], hash: p[3].toLowerCase() });
+    }
+  }
+  return out;
+}
+
+function crackPool() {
+  if (!/hashdump/i.test(S.plugin || '')) return [];
+  return S.rows.reduce((acc, r) => acc.concat(crackEntries(r.raw)), []);
+}
+
 function openCrack(targets, title) {
   CRACK_TARGETS = targets || [];
   $('#crack-title').textContent = title || ('爆破 NTLM 哈希（' + CRACK_TARGETS.length + ' 个）');
@@ -706,8 +732,7 @@ function hasDumpables() {
 function updateCrackBar() {
   const btn = $('#btn-crack-all');
   if (!btn) return;
-  const isHash = /hashdump/i.test(S.plugin || '');
-  const pool = isHash ? S.rows.filter((r) => r.raw && r.raw.nthash) : [];
+  const pool = crackPool();
   btn.hidden = pool.length === 0;
   if (pool.length) btn.textContent = '爆破全部 (' + pool.length + ')';
 }
@@ -854,7 +879,7 @@ async function showDetail(id) {
     const r = S.rows.find((x) => x.id === id);
     const plugin = (r && r.plugin) || '';
     let extra = '';
-    if (/hashdump/i.test(plugin) && o.nthash) {
+    if (/hashdump/i.test(plugin) && crackEntries(o).length) {
       extra = '<button class="ghost" id="detail-crack">爆破这个哈希</button>';
     } else if (/lsadump/i.test(plugin) && (o.Hex || o.Secret)) {
       extra = '<button class="ghost" id="detail-decode">解码这个机密</button>';
@@ -867,10 +892,11 @@ async function showDetail(id) {
       wrap.id = 'detail-extra';
       wrap.innerHTML = extra;
       head.insertBefore(wrap, head.firstChild);
-      if (o.nthash) {
+      const _ce = crackEntries(o);
+  if (_ce.length) {
         $('#detail-crack').onclick = () => {
           $('#detail').close();
-          openCrack([{ user: o.User || '', hash: o.nthash }]);
+          openCrack(_ce);
         };
       } else {
         $('#detail-decode').onclick = () => {
@@ -889,13 +915,69 @@ async function showDetail(id) {
 $('#detail-close').onclick = () => $('#detail').close();
 $('#btn-dump-page').onclick = doBatchDump;
 $('#btn-check-all').onclick = toggleAllChecked;
+function openCodec(prefill) {
+  const dlg = $('#codec-dlg');
+  if (prefill != null) $('#codec-in').value = prefill;
+  $('#codec-out').value = '';
+  $('#codec-status').textContent = '';
+  if (!dlg.open) dlg.showModal();
+}
+
+function codecMode() {
+  const el = document.querySelector('input[name="codec-mode"]:checked');
+  return el ? el.value : 'decode';
+}
+
+async function runCodec() {
+  const st = $('#codec-status');
+  const text = $('#codec-in').value;
+  if (!text) { st.textContent = '没有输入'; return; }
+  st.textContent = '转换中…';
+  try {
+    const res = await fetch('/api/codec', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, algo: $('#codec-algo').value, mode: codecMode() }),
+    });
+    const j = await res.json();
+    if (!j.ok) throw new Error(j.error || '转换失败');
+    $('#codec-out').value = j.text != null ? j.text : '';
+    st.textContent = j.bytes != null ? (j.bytes + ' 字节') : '';
+    $('#codec-note').textContent = j.bytes != null ? ('原始 ' + j.bytes + ' 字节') : '';
+  } catch (e) {
+    st.textContent = '';
+    $('#codec-out').value = '';
+    alert('转换失败：' + e.message);
+  }
+}
+
 $('#crack-close').onclick = () => $('#crack-dlg').close();
+$('#btn-codec').onclick = () => {
+  // 表格里选中/当前行有内容就带过来，省得复制粘贴
+  const cur = S.rows[0];
+  let pre = '';
+  if (cur && cur.raw) {
+    const o = cur.raw;
+    pre = String(o.Data || o.Hash || o.Value || o.Data1 || '');
+  }
+  openCodec(pre && pre.length <= 4096 ? pre : null);
+};
+$('#codec-close').onclick = () => $('#codec-dlg').close();
+$('#codec-run').onclick = runCodec;
+$('#codec-copy').onclick = async () => {
+  const v = $('#codec-out').value;
+  if (!v) return;
+  try { await navigator.clipboard.writeText(v); $('#codec-status').textContent = '已复制'; }
+  catch { $('#codec-status').textContent = '复制失败，手动选吧'; }
+};
+for (const el of document.querySelectorAll('input[name="codec-mode"]')) {
+  el.addEventListener('change', () => { if ($('#codec-in').value) runCodec(); });
+}
+$('#codec-algo').addEventListener('change', () => { if ($('#codec-in').value) runCodec(); });
 $('#lsass-close').onclick = () => { if (LSASS_POLL) { clearInterval(LSASS_POLL); LSASS_POLL = null; } $('#lsass-dlg').close(); };
 $('#btn-lsass').onclick = openLsass;
 $('#lsass-run').onclick = runLsass;
 $('#btn-crack-all').onclick = () => {
-  const pool = S.rows.filter((r) => r.raw && r.raw.nthash)
-    .map((r) => ({ user: r.raw.User || '', hash: r.raw.nthash }));
+  const pool = crackPool();
   if (pool.length) openCrack(pool, '爆破全部 ' + pool.length + ' 个哈希');
 };
 $('#crack-run').onclick = runCrack;

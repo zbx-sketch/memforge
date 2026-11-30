@@ -38,6 +38,7 @@
   </label>
   <button id="btn-export" class="ghost">导出 CSV</button>
   <button id="btn-reparse" class="ghost">重跑本插件</button>
+  <button id="btn-codec" class="ghost" title="Base64 / Hex / URL / UTF-16LE 编解码，以及 MD5 / NTLM 等单向哈希">编解码</button>
   <button id="btn-lsass" class="ghost" title="从 lsass 进程内存提取 wdigest 明文 / MSV 哈希（MemProcFS + pypykatz）">提取 lsass 凭据</button>
   <button id="btn-crack-all" class="ghost" hidden title="把当前列表里所有哈希一起爆破">爆破全部</button>
   <button id="btn-check-all" class="ghost" hidden title="勾上当前列表里所有可 dump 的对象">全选</button>
@@ -134,6 +135,47 @@
       <span id="crack-status"></span>
     </div>
     <div id="crack-result"></div>
+  </div>
+</dialog>
+
+<dialog id="codec-dlg">
+  <div class="detail-head">
+    <strong>编解码 / 单向哈希</strong>
+    <div><button class="ghost" id="codec-close">关闭</button></div>
+  </div>
+  <div class="crack-body">
+    <div class="crack-row">
+      <span class="crack-lbl">算法</span>
+      <select id="codec-algo">
+        <option value="base64">Base64</option>
+        <option value="base64url">Base64 URL 安全</option>
+        <option value="base32">Base32</option>
+        <option value="hex">Hex（纯十六进制串）</option>
+        <option value="hexdump">Hex Dump（带偏移和 ASCII 列）</option>
+        <option value="utf16le">UTF-16LE（LSA secret 常见）</option>
+        <option value="utf16be">UTF-16BE</option>
+        <option value="url">URL 百分号编码</option>
+        <option value="html">HTML 实体</option>
+        <option value="rot13">ROT13</option>
+        <option value="md5">MD5（单向）</option>
+        <option value="sha1">SHA1（单向）</option>
+        <option value="sha256">SHA256（单向）</option>
+        <option value="ntlm">NTLM 哈希（单向，等同于密码的 NT 哈希）</option>
+        <option value="crc32">CRC32</option>
+      </select>
+      <div class="crack-modes">
+        <label><input type="radio" name="codec-mode" value="decode" checked> 解码</label>
+        <label><input type="radio" name="codec-mode" value="encode"> 编码</label>
+      </div>
+      <span id="codec-note" class="dim"></span>
+    </div>
+    <textarea id="codec-in" rows="6" placeholder="粘贴要转换的内容；从表格里点某一行后会自动带过来"></textarea>
+    <div class="crack-actions">
+      <button id="codec-run">转换</button>
+      <button class="ghost" id="codec-copy">复制结果</button>
+      <span id="codec-status"></span>
+    </div>
+    <textarea id="codec-out" rows="6" readonly placeholder="结果"></textarea>
   </div>
 </dialog>
 
