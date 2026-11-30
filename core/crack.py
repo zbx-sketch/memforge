@@ -12,6 +12,7 @@ import struct
 import subprocess
 import tempfile
 import time
+import uuid
 
 EMPTY_LM = "aad3b435b51404eeaad3b435b51404ee"
 
@@ -292,12 +293,26 @@ def crack_ntlm_hashcat(targets: list[dict], wordlist: str, hashcat: str | None =
         with open(hfile, "w", encoding="utf-8", newline="\n") as fh:
             for h in want:
                 fh.write(h + "\n")
+        # hashcat 有单实例锁：残留进程会让新实例直接报
+        # "Already an instance ... running on pid N" 并秒退。
+        # 每次用独立 --session（独立 .restore 文件）就能绕开。
+        sess = "mf" + uuid.uuid4().hex[:12]
         cmd = [hc, "-m", "1000", "-a", "0", hfile, wordlist,
                "--potfile-disable", "--quiet", "-o", ofile, "--force",
+               "--session", sess, "--restore-disable",
                "-w", "3", "--status", "--status-timer", "2"]
+        logfile = os.path.join(tmpdir, "hashcat.log")
         t0 = time.time()
-        proc = subprocess.run(cmd, cwd=os.path.dirname(hc), capture_output=True,
-                              timeout=1800, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        # 注意：这里不能用 capture_output=True —— PyInstaller 出来的 exe 里
+        # 给子进程开管道偶尔会失败（拿不到退出码或直接 -1）。改成重定向到文件最稳。
+        try:
+            with open(logfile, "wb") as lf:
+                proc = subprocess.run(cmd, cwd=os.path.dirname(hc), stdout=lf,
+                                      stderr=subprocess.STDOUT, timeout=1800,
+                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except OSError as exc:
+            return {"ok": False, "error": "启动 hashcat 失败：%s（路径 %s）" % (exc, hc),
+                    "results": [], "tried": 0, "elapsed": 0, "engine": "hashcat"}
         elapsed = time.time() - t0
         found: dict[str, str] = {}
         if os.path.isfile(ofile):
@@ -321,10 +336,15 @@ def crack_ntlm_hashcat(targets: list[dict], wordlist: str, hashcat: str | None =
                 "tried": len(want),
                 "source": "rockyou" if wordlist.endswith("rockyou.txt") else os.path.basename(wordlist),
             })
-        tail = (proc.stdout or b"").decode("utf-8", "replace")[-300:]
+        tail = ""
+        try:
+            with open(logfile, "rb") as lf:
+                tail = lf.read()[-600:].decode("utf-8", "replace")
+        except OSError:
+            pass
         # hashcat 退出码 0=全部破解 1=有未破解 2=错误
         if proc.returncode not in (0, 1):
-            return {"ok": False, "error": "hashcat 退出码 %d：%s" % (proc.returncode, tail.strip()[:200]),
+            return {"ok": False, "error": "hashcat 退出码 %d：%s" % (proc.returncode, tail.strip()[:400]),
                     "results": results, "tried": len(want), "elapsed": elapsed, "engine": "hashcat"}
         hits = sum(1 for r in results if r["password"] is not None)
         return {"ok": True, "results": results, "tried": len(want), "elapsed": round(elapsed, 1),

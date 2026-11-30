@@ -504,6 +504,21 @@ volatility_2.6_win64_standalone.exe -f memory.img --profile=Win2003SP1x86 filesc
 
 ## 更新日志
 
+### v2.0.1
+
+**修了两个 Release 阻断问题**（v2.0.0 的 zip 里这两条都是坏的）
+
+- **打包漏了 pypykatz**：`requirements.txt` 里没写，CI 装依赖时跳过了，导致 v2.0.0 的
+  exe 里「提取 lsass 凭据」按钮直接报没装 pypykatz。已补进 requirements。
+- **hashcat 单实例锁**：hashcat 自己维护一把锁，上一个实例没退干净时新实例会
+  报 `Already an instance ... running on pid N` 然后 **0.08 秒退出**，界面上表现为
+  「爆破瞬间完成但一个都没中」。现在每次爆破用独立的 `--session mf<uuid>` +
+  `--restore-disable`，互不干扰。
+- 顺带：hashcat 的输出改成重定向到文件（不再用 `capture_output`）——
+  PyInstaller 出来的 exe 里给子进程开管道偶尔拿不到退出码，报 4294967295(-1)。
+
+修完实测：exe 里爆破 rockyou **2.2 秒**命中，lsass 提取 **3.0 秒**出 `anxinqi`。
+
 ### v2.0.0
 
 **新增**
