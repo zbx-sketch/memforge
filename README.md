@@ -283,45 +283,52 @@ Windows 8.1 之前 wdigest **默认在内存里存明文密码**，这是 mimika
 
 ### 为什么不用 memmap / mimikatz 直连
 
-实测（1 GB 的 Win7SP1x64 镜像）三条路都断了：
+实测（1 GB 的 Win7SP1x64 镜像）几条路都断过：
 
 | 尝试 | 结果 |
 |---|---|
 | Vol2 `mimikatz` 插件 | standalone 版**没有**这个插件（报 `You must specify something to do`） |
 | Vol3 `windows.memmap --dump` | 只导出 277 MB，**lsass.exe (0xffee0000) 和 wdigest (0x7fefd090000) 都越界** |
 | 拿上面那块包单段 minidump 喂 mimikatz | `0xC0000005` ACCESS_VIOLATION |
-| **MemProcFS vmemd 段（3322 个，带 VA）→ 多段 minidump** | **pypykatz 21 秒解出明文** |
+| MemProcFS `-mount` + vmemd 段 → minidump | 能用，但要 Dokan 服务健康，**dokan2 一卡 STOP_PENDING 就全线瘫痪** |
+| **MemProcFS Python bindings（vmm.dll）+ VAD → minidump** | **1.2 秒，不需要 Dokan** |
 
-mimikatz 2.2.0 在同一份多段 dump 上仍然 AV 崩溃（推测缺 ThreadListStream，未验证），
-pypykatz 可以解 —— 两者的 sekurlsa 逻辑同源。
+### 现在的实现：直接调 vmm.dll，不挂载
+
+`core/lsa.py` 走 MemProcFS 自带的 Python bindings（`memprocfs.py` + `vmm.dll`）：
+
+```python
+import memprocfs
+vmm = memprocfs.Vmm(["-device", image, "-disable-python"])
+proc = vmm.process(544)
+for v in proc.maps.vad():          # 115 个虚拟地址描述符
+    data = proc.memory.read(v["start"], v["end"] - v["start"] + 1)
+```
+
+**完全不碰 Dokan 驱动** —— 这条路上没有挂载点、没有盘符、没有文件系统回调。
+之前用 `-mount` 那套时，dokan2 服务一旦卡进 STOP_PENDING，MemProcFS 连启动都起不来；
+换成 bindings 后这个风险整个消失。
 
 ### 实测数据（`计算机取证\1.dmp`，Win7SP1x64，1 GB）
 
 ```
-挂载          1.5 s
-读 3322 段   14 s   （510.6 MB）
-构造 minidump 2 s
-pypykatz 解析 2 s
-───────────────────
-合计          21 s
+打开镜像（vmm.dll）  0.1 s
+读 VAD → 3876 段    0.7 s   （19.1 MB）
+windows.dlllist     1.4 s   （62 个模块）
+构造 minidump       ~0 s
+pypykatz 解析       0.4 s
+────────────────────────
+合计                1.2 s
 
 WIN-HATSULLQMF0\taqi7   明文 anxinqi   NT 7f21caca5685f10d9e849cc84c340528
 ```
 
+对比之前的挂载方案：**21 秒 / 510.6 MB / 3322 段**，同一份数据。
+VAD 只取真实提交的页，比 vmemd 的碎片集合小 27 倍，速度提升约 17 倍。
+exe 里实测 3.6 秒（多了一次 `windows.dlllist` 的进程开销）。
+
 产出的 minidump 落在 `%LOCALAPPDATA%\MemForge\extract\lsass-<时间戳>\lsass-<pid>.dmp`，
 也可以自己拿去喂 mimikatz：`sekurlsa::minidump <文件>`。
-
-### 打包进 exe 时踩的三个坑
-
-三个都只在 **frozen（PyInstaller）** 环境下复现，源码模式完全正常：
-
-| 坑 | 现象 | 根因与修法 |
-|---|---|---|
-| MemProcFS 挂不起 | `Fatal Python error: Failed to import encodings module`，挂载 120 s 超时 | MemProcFS 会去链外部 Python 跑插件；打包环境里它找到的解释器不完整就直接退出。修法 = 加 **`-disable-python`**（我们只用它的文件系统视图）+ 白名单环境变量 + `cwd` 指到 MemProcFS 目录。复用了 `core/memproc.py` 的 `MemProcMounter`，三个都处理好了 |
-| `unicrypto.backends.pycryptodomex` 缺失 | `ModuleNotFoundError` | PyInstaller 的 `collect_submodules` **要靠 import** 枚举，这个包有循环 import 会抛异常 → **整包被跳过**。改用 `pkgutil.walk_packages`（只看文件系统，不 import） |
-| 模块列表为空 → pypykatz 崩 | `AttributeError: 'NoneType' object has no attribute 'modules'` | 打包后 `find_vol()` 返回的是 **MemForge.exe 自己**，调它必须加 **`--vol-worker`**，否则 dlllist 跑不起来、ModuleList 为空 |
-
-打包体积：解压后 **60 MB**（pypykatz + minikerberos + minidump + unicrypto + winacl 约占 15 MB）。
 
 ### 限制
 

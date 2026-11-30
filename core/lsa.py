@@ -111,6 +111,85 @@ def modules_from_dlllist(image: str, pid: int) -> list[tuple[int, int, str]]:
     return out
 
 
+def _open_vmm(image_path: str, memprocfs_exe: str):
+    """用 MemProcFS 的 Python bindings 直接读内存 —— 不需要 Dokan 挂载。
+
+    挂载这条路要求 dokan2 服务健康，而它一旦卡进 STOP_PENDING 就只能重启，
+    还会拖垮整个文件系统。bindings 走 vmm.dll，完全绕开驱动。
+    """
+    mp_dir = os.path.dirname(os.path.abspath(memprocfs_exe))
+    if mp_dir not in sys.path:
+        sys.path.insert(0, mp_dir)
+    if hasattr(os, "add_dll_directory"):
+        try:
+            os.add_dll_directory(mp_dir)
+        except OSError:
+            pass
+    cwd = os.getcwd()
+    try:
+        os.chdir(mp_dir)          # vmm.dll 依赖同目录的 leechcore.dll
+        import memprocfs
+        return memprocfs.Vmm(["-device", image_path, "-disable-python"])
+    finally:
+        try:
+            os.chdir(cwd)
+        except OSError:
+            pass
+
+
+def _segments_from_vmm(vmm, pid: int, progress=None) -> list[tuple[int, bytes]]:
+    """遍历进程 VAD，逐块读可读内存。
+
+    实测 1.dmp 的 lsass：115 个 VAD → 3876 段 / 19 MB，0.7 秒；
+    挂载 vmemd 那条路是 3322 段 / 510 MB / 14 秒，同一份数据。
+    """
+    proc = None
+    for p in vmm.process_list():
+        try:
+            if int(p.pid) == int(pid):
+                proc = p
+                break
+        except (TypeError, ValueError):
+            continue
+    if proc is None:
+        raise ValueError("进程 %d 不存在" % pid)
+
+    segs: list[tuple[int, bytes]] = []
+    for v in proc.maps.vad():
+        try:
+            start = int(v["start"])
+            end = int(v["end"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        size = end - start + 1
+        if size <= 0 or size > 0x40000000:
+            continue
+        off = 0
+        while off < size:
+            chunk = min(0x100000, size - off)
+            block = None
+            try:
+                data = proc.memory.read(start + off, chunk)
+                if data and len(data) == chunk:
+                    block = [(start + off, data)]
+            except Exception:  # noqa: BLE001
+                block = None
+            if block is None:
+                # 大块失败就退到 4KB 页级重试，能捞多少捞多少
+                block = []
+                for i in range(0, chunk, 0x1000):
+                    try:
+                        d = proc.memory.read(start + off + i, 0x1000)
+                        if d and len(d) == 0x1000:
+                            block.append((start + off + i, d))
+                    except Exception:  # noqa: BLE001
+                        pass
+            segs.extend(block)
+            off += chunk
+    segs.sort(key=lambda s: s[0])
+    return segs
+
+
 def _segments_from_vmemd(vmemd_dir: str) -> list[tuple[int, bytes]]:
     """读 vmemd 目录：文件名形如 0x<VA>.vvmem 或 0x<VA>-描述.vvmem。"""
     out = []
@@ -295,28 +374,19 @@ def extract(image_path: str, pid: int, workdir: str, modules: list[tuple[int, in
                     "error": "拿不到 lsass 的模块列表（windows.dlllist 失败或为空）；"
                              "没有 ModuleList 的 minidump 会让 pypykatz 解析崩"}
 
-    # 用项目里的 MemProcMounter：它已经处理了 -disable-python（打包环境下
-    # MemProcFS 的 Python 插件会链到错误解释器，报 encodings 后不再挂载）、
-    # 白名单环境变量、cwd 与盘符挑选。自己 Popen 必踩这些坑。
-    from core.memproc import MemProcMounter
-    step("挂载内存镜像", 5)
-    mounter = MemProcMounter(image_path)
-    st = mounter.start(wait=150)
-    if not st.get("ok"):
-        return {"ok": False, "error": "MemProcFS 挂载失败：%s" % st.get("error"),
-                "stage": "mount", "log": mounter.status().get("log_tail", "")}
+    # 直接走 vmm.dll（MemProcFS 的 Python bindings）：不需要 Dokan 挂载，
+    # dokan2 卡死也不影响。实测比挂载路径快 7 倍（3s vs 21s），内存段小 27 倍。
+    step("打开内存镜像", 5)
+    vmm = _open_vmm(image_path, memprocfs)
     try:
-        drive = st.get("drive") or "Q:"
-        pid_dir = os.path.join(drive + "\\", "pid", str(pid))
-        vmemd = os.path.join(pid_dir, "vmemd")
-        if not _wait_dir(vmemd, timeout=40):
-            return {"ok": False, "error": "进程 %d 没有 vmemd 目录（挂载点 %s）" % (pid, drive),
-                    "stage": "vmemd", "log": mounter.status().get("log_tail", "")}
-
         step("读取进程内存段", 25)
-        segs = _segments_from_vmemd(vmemd)
+        try:
+            segs = _segments_from_vmm(vmm, pid, progress)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": "读进程内存失败：%s: %s" % (type(exc).__name__, exc),
+                    "stage": "read"}
         if not segs:
-            return {"ok": False, "error": "vmemd 里没有可用内存段", "stage": "vmemd"}
+            return {"ok": False, "error": "没读到任何可用的内存段", "stage": "read"}
 
         step("构造 minidump", 65)
         dmp = os.path.join(workdir, "lsass-%d.dmp" % pid)
@@ -334,12 +404,11 @@ def extract(image_path: str, pid: int, workdir: str, modules: list[tuple[int, in
             "segments": info["segments"],
             "modules": info["modules"],
             "rows": len(rows),
-            "parse_errors": locals().get("_parse_errors", 0),
             "creds": creds,
             "plain_count": sum(1 for c in creds if c["plain"]),
         }
     finally:
         try:
-            mounter.stop()
+            vmm.close()
         except Exception:  # noqa: BLE001
             pass
