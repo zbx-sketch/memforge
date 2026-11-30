@@ -504,6 +504,10 @@ volatility_2.6_win64_standalone.exe -f memory.img --profile=Win2003SP1x86 filesc
 
 ## 更新日志
 
+### v2.0.2
+
+只改一件事：`/api/meta` 里的 `version` 之前忘了跟着发版号走，v2.0.1 的包里还显示 2.0.0。
+
 ### v2.0.1
 
 **修了两个 Release 阻断问题**（v2.0.0 的 zip 里这两条都是坏的）

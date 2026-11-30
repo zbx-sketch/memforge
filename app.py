@@ -78,7 +78,7 @@ _USER_DATA = _user_data_dir()
 DATA = os.path.join(_USER_DATA, "data")
 EXTRACT = os.path.join(_USER_DATA, "extract")
 
-VERSION = "2.0.0"
+VERSION = "2.0.2"
 
 STATE: dict = {}
 
