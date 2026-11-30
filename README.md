@@ -504,6 +504,65 @@ volatility_2.6_win64_standalone.exe -f memory.img --profile=Win2003SP1x86 filesc
 
 ## 更新日志
 
+### v2.0.7
+
+**① 新增「取网络」：MemProcFS 重建 TCP/UDP 连接**
+
+Vol2 的 `connscan` / `sockets` / `sockscan` 在 OtterCTF 上全是 0 行（TCP 结构被覆盖）。
+改用 MemProcFS 的库内 VFS：
+
+```python
+vmm = memprocfs.Vmm(["-device", image, "-disable-python"])
+vmm.vfs.read("/sys/net/netstat.txt", 4<<20)
+```
+
+`vmm.vfs` 是库内 VFS，**不需要 Dokan、不需要 -mount**。实测同一镜像：
+
+```
+PID   Process           LocalAddr             ForeignAddr  State      Proto
+4     System            [::]:445              ***          LISTENING  TCPv6
+500   lsass.exe         0.0.0.0:49155         ***          LISTENING  TCPv4
+2836  BitTorrent.exe    0.0.0.0:20830         ***          LISTENING  TCPv4
+4     System            192.168.202.131:1...  ***          UDPv4
+（58 行）
+```
+
+没装 MemProcFS 时回退 Vol2 的三个网络插件，仍然空就给出可操作的提示。
+
+**② 新增「扫 hive 残留」：自己扫 regf 签名**
+
+Vol2 的 `hivescan` 只认「已挂载」的 hive（OtterCTF 上 13 个），内存里被卸载的 hive 一分钱扫不到。
+这里直接按平铺 raw 扫 `regf` 魔数，再按 hive base block 头解析：
+
+| 偏移 | 字段 |
+|---|---|
+| 0x000 | `regf` 签名 |
+| 0x004 / 0x008 | primary / secondary sequence |
+| 0x00C | last write time（FILETIME）|
+| 0x014 / 0x018 | major / minor version |
+| 0x01C | file type（0=primary, 1=log）|
+| 0x024 | root cell offset |
+| 0x028 | hive bins data size |
+| 0x030 | 文件名（UTF-16LE，**固定 64 字节，没有长度字段**）|
+
+**判定有效 hive**：`major ∈ [1,5]` 且 `ftype ∈ {0,1}`，再看 `seq1 == seq2`：
+
+| Status | 含义 |
+|---|---|
+| 已加载 | seq1==seq2 且 bins≥4096 |
+| 未初始化 | bins < 4096 |
+| 写入中（seq 不一致）| hive 正在写（或假命中）|
+
+**实测 OtterCTF（2 GB）**：扫描 **2.9 秒**，13 命中 / **11 个有效 hive**（+2 个未初始化 = 13，与 hivelist 完全对上）。
+
+> 注意：**OtterCTF 这个镜像本身没有卸载残留**，所以这个功能在这里不会比 hivescan 多扫出东西 ——
+> 它的价值在**内存里有被卸载 hive** 的镜像上（hive 被删/换出后 base block 还留在池里）。
+
+**③ 顺手修的**
+
+- `api_rows` 的 hivescan 增强（v2.0.6 加的 Name/Status 反查）保留。
+- 新增虚拟视图模式（`S.virtualMode`）：扫 hive / 取网络 的结果不会被后台轮询的 `reload()` 覆盖。
+
 ### v2.0.6
 
 **① 修 pstree 永远 0 行**

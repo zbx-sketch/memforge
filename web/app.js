@@ -455,6 +455,7 @@ function selectTab(id, force) {
 }
 
 async function reload(reset) {
+  if (S.virtualMode) return;      // 扫 hive 残留 / 取网络 这类临时视图，别被轮询覆盖
   if (S.loading) { S.pendingReload = { reset }; return; }
   S.loading = true;
   if (reset) {
@@ -951,6 +952,68 @@ async function runCodec() {
 }
 
 $('#crack-close').onclick = () => $('#crack-dlg').close();
+function enterVirtual(pluginName) {
+  S.virtualMode = true;
+  S.plugin = pluginName;
+}
+
+function leaveVirtual() {
+  S.virtualMode = false;
+}
+
+async function runHiveScanRaw() {
+  const st = $('#status-left');
+  st.innerHTML = '<span class="dim">正在扫 regf 签名…</span>';
+  try {
+    const d = await api('/api/hivescan_raw');
+    leaveVirtual();
+    selectTab('registry', true);
+    await new Promise((r) => setTimeout(r, 500));
+    enterVirtual('hivescan_raw');
+    S.tab = 'registry';
+    S.rows = (d.rows || []).map((r, i) => ({ id: -(i + 1), tab: 'registry', plugin: 'hivescan_raw', raw: r }));
+    S.total = S.rows.length;
+    S.cols = buildCols(S.rows);
+    renderHead();
+    renderRows();
+    $('#empty').hidden = S.rows.length > 0;
+    $('#stat').textContent = 'regf 扫描：' + d.total + ' 个命中 / ' + d.valid + ' 个有效 hive · ' +
+      d.elapsed + 's · ' + d.image_mb + ' MB';
+    const sel = $('#plugin');
+    if (sel) sel.value = '';
+  } catch (e) {
+    st.innerHTML = '<span class="err">扫描失败：' + esc(e.message) + '</span>';
+  }
+}
+
+async function runNetstat() {
+  const st = $('#status-left');
+  st.innerHTML = '<span class="dim">正在取网络连接…</span>';
+  try {
+    const d = await api('/api/netstat');
+    leaveVirtual();
+    selectTab('network', true);
+    await new Promise((r) => setTimeout(r, 500));
+    enterVirtual('netstat');
+    S.tab = 'network';
+    S.rows = (d.rows || []).map((r, i) => ({ id: -(i + 1), tab: 'network', plugin: 'netstat', raw: r }));
+    S.total = S.rows.length;
+    S.cols = buildCols(S.rows);
+    renderHead();
+    renderRows();
+    $('#empty').hidden = S.rows.length > 0;
+    $('#stat').textContent = d.total
+      ? ('网络连接 ' + d.total + ' 行 · 来源 ' + d.source)
+      : (d.note || '没有拿到连接');
+    const sel = $('#plugin');
+    if (sel) sel.value = '';
+  } catch (e) {
+    st.innerHTML = '<span class="err">取网络失败：' + esc(e.message) + '</span>';
+  }
+}
+
+$('#btn-hivescan-raw').onclick = runHiveScanRaw;
+$('#btn-netstat').onclick = runNetstat;
 $('#btn-codec').onclick = () => {
   // 表格里选中/当前行有内容就带过来，省得复制粘贴
   const cur = S.rows[0];
@@ -1084,7 +1147,7 @@ async function poll() {
   }
 }
 
-$('#plugin').onchange = (e) => { S.plugin = e.target.value; reload(true); };
+$('#plugin').onchange = (e) => { leaveVirtual(); S.plugin = e.target.value; reload(true); };
 
 let ft = null;
 $('#filter').oninput = (e) => {

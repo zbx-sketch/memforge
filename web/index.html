@@ -39,6 +39,8 @@
   <button id="btn-export" class="ghost">导出 CSV</button>
   <button id="btn-reparse" class="ghost">重跑本插件</button>
   <button id="btn-codec" class="ghost" title="Base64 / Hex / URL / UTF-16LE 编解码，以及 MD5 / NTLM 等单向哈希">编解码</button>
+  <button id="btn-netstat" class="ghost" title="用 MemProcFS 从内核池重建 TCP/UDP 连接（Vol2 的 connscan 在部分镜像上拿不到）">取网络</button>
+  <button id="btn-hivescan-raw" class="ghost" title="直接扫镜像原始字节里的 regf 签名，能扫到 Vol2 hivescan 看不到的残留 hive">扫 hive 残留</button>
   <button id="btn-lsass" class="ghost" title="从 lsass 进程内存提取 wdigest 明文 / MSV 哈希（MemProcFS + pypykatz）">提取 lsass 凭据</button>
   <button id="btn-crack-all" class="ghost" hidden title="把当前列表里所有哈希一起爆破">爆破全部</button>
   <button id="btn-check-all" class="ghost" hidden title="勾上当前列表里所有可 dump 的对象">全选</button>

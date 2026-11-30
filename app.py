@@ -78,7 +78,7 @@ _USER_DATA = _user_data_dir()
 DATA = os.path.join(_USER_DATA, "data")
 EXTRACT = os.path.join(_USER_DATA, "extract")
 
-VERSION = "2.0.6"
+VERSION = "2.0.7"
 
 STATE: dict = {}
 
@@ -382,6 +382,213 @@ def api_crack(payload: dict):
     res = C.crack_ntlm(targets, words)
     res["dict_note"] = (note + "；" if note else "") + note2 + "（纯 Python 后端）"
     return res
+
+
+def _vmm_vfs_read(path: str, max_bytes: int = 4 * 1024 * 1024) -> bytes | None:
+    """用 MemProcFS bindings 读它自己的虚拟文件系统（/sys/net/netstat.txt 等）。
+
+    不需要 Dokan、不需要 -mount：vmm.vfs 是库内的 VFS，直接 read 就行。
+    """
+    exe = find_memproc()
+    if not exe:
+        return None
+    import core.lsa as _lsa
+    try:
+        vmm = _lsa._open_vmm(STATE.get("image") or "", exe)
+    except Exception:  # noqa: BLE001
+        return None
+    if vmm is None:
+        return None
+    try:
+        vfs = vmm.vfs
+    except AttributeError:
+        return None
+    try:
+        return vfs.read(path, max_bytes)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@app.get("/api/netstat")
+def api_netstat():
+    """网络：优先 MemProcFS 的 netstat，回退 Vol2 的 connscan/sockets/sockscan。
+
+    OtterCTF 这类镜像上 Vol2 的三个网络插件都返回 0 行（TCP 结构被覆盖），
+    只有 MemProcFS 走内核池重建才能拿到连接。
+    """
+    s = st()
+    rows = []
+    src = ""
+    note = ""
+
+    # 1) MemProcFS
+    blob = _vmm_vfs_read("/sys/net/netstat.txt", 4 * 1024 * 1024)
+    if blob:
+        try:
+            text = blob.decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            text = ""
+        # 表头：#  PID Proto State Src Dst Process
+        for line in text.splitlines():
+            line = line.rstrip()
+            if not line or line.startswith("-") or line.lstrip().startswith("#"):
+                continue
+            parts = line.split(None, 5)
+            if len(parts) < 6:
+                continue
+            idx, pid, proto, state, src_col = parts[0], parts[1], parts[2], parts[3], parts[4]
+            rest = parts[5]
+            # rest 里是 "Dst  Process ..."，按空白切，第一段是 Dst
+            rp = rest.split(None, 1)
+            dst = rp[0] if rp else ""
+            proc = rp[1].strip() if len(rp) > 1 else ""
+            rows.append({
+                "Idx": idx, "PID": pid if pid.isdigit() else "", "Proto": proto,
+                "State": state, "LocalAddr": src_col, "ForeignAddr": dst,
+                "Process": proc,
+            })
+        if rows:
+            src = "memprocfs"
+    if not rows:
+        # 2) Vol2 回退
+        r2 = STATE.get("vol2_runner")
+        if r2 is not None:
+            for plug, col_map in (
+                ("connscan", {"LocalAddr": "LocalAddr", "RemoteAddr": "ForeignAddr"}),
+                ("sockets", {"LocalAddr": "LocalAddr", "RemoteAddr": "ForeignAddr"}),
+            ):
+                try:
+                    res = r2.run(plug, timeout=600)
+                except Exception:  # noqa: BLE001
+                    continue
+                for o in (res.get("rows") or []):
+                    rows.append(o)
+                if rows:
+                    src = "vol2:" + plug
+                    break
+        if not rows:
+            note = ("Vol2 的 connscan / sockets / sockscan 在这份镜像上都是 0 行（TCP 结构被覆盖）；"
+                    "要网络连接需要在「文件系统」里配好 MemProcFS（设置 MEMFORGE_MEMPROCFS 或把 "
+                    "MemProcFS 目录放到程序旁边）。")
+    return {"rows": rows, "total": len(rows), "source": src or "none", "note": note}
+
+
+@app.get("/api/hivescan_raw")
+def api_hivescan_raw():
+    """直接扫原始镜像字节找 regf 签名，不受 Vol2/Vol3 引擎限制。
+
+    为什么需要它：Vol2 的 hivescan 只认「已挂载」的 hive（OtterCTF 上只有 13 个），
+    内存里被卸载后残留的 hive 它看不见。这里按平铺 raw 扫 'regf' 魔数，
+    再按 hive base block 头解析（文件名固定在 0x30 起 64 字节，没有长度字段）。
+
+    判定有效 hive：seq1 == seq2 且 bins >= 4096。
+    seq1 != seq2 说明该 hive 正在写（脏），bins=0 说明还没初始化完。
+    """
+    import datetime as _dt
+    import struct as _st
+
+    image = STATE.get("image")
+    if not image or not os.path.isfile(image):
+        raise HTTPException(400, "没有镜像")
+    s = st()
+    # 拿已知 hive 的名字做参照（Vol2 的 hivelist 给的是完整路径）
+    known = {}
+    try:
+        hrows, _ = s.rows("registry", "hivelist", 0, 500, None, "id", False)
+        for hr in hrows:
+            o = json.loads(hr["raw"]) if isinstance(hr.get("raw"), str) else (hr.get("raw") or {})
+            ph = o.get("Physical")
+            if ph is None:
+                continue
+            try:
+                known[int(str(ph), 0)] = o.get("Name") or ""
+            except (TypeError, ValueError):
+                pass
+    except Exception:  # noqa: BLE001
+        pass
+
+    hits = []
+    chunk = 16 * 1024 * 1024
+    t0 = time.time()
+    try:
+        with open(image, "rb") as f:
+            off = 0
+            tail = b""
+            while True:
+                buf = f.read(chunk)
+                if not buf:
+                    break
+                blob = tail + buf
+                b0 = off - len(tail)
+                i = 0
+                while True:
+                    i = blob.find(b"regf", i)
+                    if i < 0:
+                        break
+                    if i + 0x200 <= len(blob):
+                        bb = blob[i:i + 0x200]
+                        try:
+                            seq1, seq2 = _st.unpack_from("<II", bb, 4)
+                            ft = _st.unpack_from("<Q", bb, 0x0C)[0]
+                            major, minor, ftype = _st.unpack_from("<III", bb, 0x14)
+                            root = _st.unpack_from("<I", bb, 0x24)[0]
+                            bins = _st.unpack_from("<I", bb, 0x28)[0]
+                            name = bb[0x30:0x70].decode("utf-16-le", "replace").split("\x00")[0]
+                        except _st.error:
+                            i += 4
+                            continue
+                        # 真 hive base block 的 major 是 1~5、ftype 0(primary)/1(log)；
+                        # 随机字节碰巧含 'regf' 的话这两个字段会是天文数字，直接丢
+                        if not (1 <= major <= 5 and ftype in (0, 1)):
+                            i += 4
+                            continue
+                        ts = ""
+                        if ft:
+                            try:
+                                ts = (_dt.datetime(1601, 1, 1) +
+                                      _dt.timedelta(microseconds=ft / 10)).strftime("%Y-%m-%d %H:%M:%S")
+                            except (ValueError, OverflowError):
+                                ts = ""
+                        off_abs = b0 + i
+                        state = "已加载"
+                        if seq1 != seq2:
+                            state = "写入中（seq 不一致）"
+                            name = "" if not all(32 <= ord(ch) < 127 or ch.isascii() for ch in name) else name
+                        elif bins < 4096:
+                            state = "未初始化"
+                        elif not name:
+                            state = "无名字"
+                        hits.append({
+                            "Offset(P)": "%#011x" % off_abs,
+                            "Name": name or "(空)",
+                            "Status": state,
+                            "BinsSize": bins,
+                            "Seq": "%d/%d" % (seq1, seq2),
+                            "LastWrite": ts or "-",
+                            "Ver": "%d.%d" % (major, minor),
+                            "Type": "primary" if ftype == 0 else ("log" if ftype == 1 else str(ftype)),
+                        })
+                    i += 4
+                tail = blob[-8:]
+                off += len(buf)
+    except OSError as exc:
+        raise HTTPException(400, "读镜像失败：%s" % exc)
+    # 已知 hive 按 hive 名的尾部匹配补全路径
+    for h in hits:
+        nm = h["Name"]
+        for _phys, full in known.items():
+            if not full:
+                continue
+            tail_name = full.split("\\")[-1]
+            if tail_name and nm and tail_name.lower() in full.lower() and (
+                    nm == full or full.endswith(nm) or nm in full):
+                h["Name"] = full
+                break
+    order = {"已加载": 0, "无名字": 1, "未初始化": 2, "写入中（seq 不一致）": 3}
+    hits.sort(key=lambda h: (order.get(h["Status"], 9), h["Offset(P)"]))
+    valid = [h for h in hits if h["Status"] in ("已加载", "无名字")]
+    return {"rows": hits, "valid": len(valid), "total": len(hits),
+            "elapsed": round(time.time() - t0, 1), "image_mb": round(os.path.getsize(image) / 1048576, 1)}
 
 
 @app.post("/api/codec")
