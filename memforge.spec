@@ -48,6 +48,11 @@ datas = [("web", "web")] + globals().get("_extra_datas", [])
 # 内置词表：rockyou.txt.gz（50.9 MB → 解压 133 MB / 1434 万条）
 if _os.path.isdir("data"):
     datas.append(("data", "data"))
+# Volatility 2.6 standalone：Vol3 读不了的老内核（XP/2003）和缺 .vmss 的
+# VMware .vmem 都靠它兜底。15 MB，GPLv2，随包分发。
+_vol2_exe = _os.path.join("vol2", "volatility_2.6_win64_standalone.exe")
+if _os.path.isfile(_vol2_exe):
+    datas.append((_vol2_exe, "vol2"))
 # 想一起打包 MemProcFS（注意 AGPL 分发义务）：设 MEMPROCFS_DIR 指向它的安装目录
 _mp = _os.environ.get("MEMPROCFS_DIR", "")
 if _mp and _os.path.isdir(_mp):

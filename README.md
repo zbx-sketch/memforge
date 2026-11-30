@@ -504,6 +504,65 @@ volatility_2.6_win64_standalone.exe -f memory.img --profile=Win2003SP1x86 filesc
 
 ## 更新日志
 
+### v2.0.3
+
+**修「好多东西都解析不出来」**（OtterCTF.vmem 这类镜像）
+
+根因：**VMware 快照只导出了 `.vmem`，没带 `.vmss` 元数据**。Volatility 3 遇到这种文件行为很迷惑 ——
+
+```
+$ vol -f OtterCTF.vmem windows.info      # 看起来一切正常
+Kernel Base   0xf80002a09000
+DTB           0x187000
+Symbols       ...ntkrnlmp.pdb/3844DBB9...-2.json.xz
+Is64Bit       True
+
+$ vol -f OtterCTF.vmem windows.pslist    # 但这里就空了
+（0 条，1 秒返回）
+```
+
+`windows.info` **能"成功"**（内核基址、DTB、PDB 符号都认得出来），但 pslist 遍历
+`ActiveProcessLinks` 时读到的每一页都是空的 → 返回 0 条。于是界面上所有标签全空。
+
+顺带还有个假象：`windows.info` 里的 `Major/Minor = 33036.65506`、`MachineType = 19597`
+都是**读错的值**（正常应是 15.7601 / 34404），也是同一个原因 —— 内存读出来是垃圾。
+
+**Volatility 2 对这文件完全正常**：
+
+```
+$ volatility_2.6_win64_standalone.exe -f OtterCTF.vmem --profile=Win7SP1x64 pslist
+（2 秒出 44 个进程：BitTorrent.exe / LunarMS.exe / WebCompanion.exe ...）
+```
+
+它把 `.vmem` 当平铺 raw 直读，不需要 `.vmss`。**所以这个文件其实不是 sparse 的，
+只是扩展名叫 .vmem 而已**（Vol2 的 imageinfo 显示 `AS Layer2: FileAddressSpace` 就是证据）。
+
+**改了什么**
+
+1. **自动探测回退**：`windows.info` 成功之后，再同步跑一次 `windows.pslist`；
+   **0 条 → 判定 Vol3 引擎对这个镜像不可用 → 自动切 Vol2**，不再让 30 多个插件全跑空。
+2. **新增 `--vol2` 参数**：强制用 Vol2 后端起（省掉那 1 秒探测，也方便沟通）。
+3. **Vol2 打进 exe**：`vol2/volatility_2.6_win64_standalone.exe`（15.1 MB，GPLv2）随包分发，
+   开箱即用，不需要用户自己装。dist 从 124 MB → **139 MB**。
+4. 切后端时清掉 Vol3 残留的 overview 行（否则会混着 `Major/Minor 33036.65506` 这种错值）。
+
+**实测（OtterCTF.vmem，2 GB，Win7SP1x64）**
+
+| 后端 | 结果 |
+|---|---|
+| Vol3（默认）| windows.info 成功、**pslist 0 条、1 秒**、所有标签全空 |
+| Vol2（自动回退后）| **14,308 行** |
+
+```
+概览 14 / 进程 8,975 / 网络 0 / 服务驱动 881 / 注册表凭据 307 /
+文件 2,865 / 注入检测 1,261 / 杂项 5 / 文件系统 0
+└─ pslist=63 pstree=63 psscan=66 cmdline=63 dlllist=2582 ldrmodules=3438
+   svcscan=413 driverscan=124 filescan=2865 malfind=33 ssdt=1228 hashdump=3 lsadump=2
+```
+
+**网络 和 文件系统 这两个标签在 Vol2 后端下是空的** —— Vol2 没有 netstat / 挂载相关插件，
+不是解析失败。要这两项得能跑通 Vol3（也就是镜像得带 `.vmss`）。
+
 ### v2.0.2
 
 只改一件事：`/api/meta` 里的 `version` 之前忘了跟着发版号走，v2.0.1 的包里还显示 2.0.0。

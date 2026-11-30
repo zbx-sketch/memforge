@@ -78,7 +78,7 @@ _USER_DATA = _user_data_dir()
 DATA = os.path.join(_USER_DATA, "data")
 EXTRACT = os.path.join(_USER_DATA, "extract")
 
-VERSION = "2.0.2"
+VERSION = "2.0.3"
 
 STATE: dict = {}
 
@@ -182,6 +182,12 @@ def _try_vol2(store: Store) -> "JobManager | None":
         store.set_meta("backend", "vol2")
         store.set_meta("profile", prof)
         rows = _imageinfo_rows(runner.imageinfo_text)
+        # Vol3 在切换前可能已经往 overview 写过 windows.info 的行（那种带
+        # Major/Minor 33036.65506 之类被读错的值），不清掉会和新数据混在一起
+        try:
+            store.replace_plugin_rows("overview", "windows.info", [])
+        except Exception:  # noqa: BLE001
+            pass
         if rows:
             store.replace_plugin_rows("overview", "imageinfo", rows)
             store.job_end("imageinfo", "done", len(rows))
@@ -190,6 +196,48 @@ def _try_vol2(store: Store) -> "JobManager | None":
                           STATE.get("workers", 6), table=P.vol2_table())
     except Exception:  # noqa: BLE001
         return None
+
+
+def _probe_vol3_pslist(runner) -> int:
+    """同步跑一次 windows.pslist，返回进程条数。
+
+    为什么光看 windows.info 不够：VMware 快照只导出 .vmem 而没带 .vmss 时，
+    Vol3 的 windows.info **依然会成功**（内核基址、DTB、PDB 符号都认得），
+    但 pslist 遍历 ActiveProcessLinks 时读到的每一页都是空的 → 返回 0 条。
+    症状就是「标签全空、解析不出来」。这时候必须换 Vol2（它按 raw 直读）。
+    实测 OtterCTF.vmem：Vol3 info 成功但 pslist 0 条 / 1 秒，
+    Vol2 --profile=Win7SP1x64 pslist 2 秒出 44 个进程。
+    """
+    try:
+        res = runner.run("windows.pslist.PsList", timeout=1200)
+        n = len(res.get("rows") or [])
+        _startup_log("vol3 pslist probe: %d rows rc=%s" % (n, res.get("rc")))
+        return n
+    except Exception as exc:  # noqa: BLE001
+        _startup_log("vol3 pslist probe failed: %r" % exc)
+        return 0
+
+
+def _switch_to_vol2(store: Store) -> "JobManager | None":
+    """切到 Vol2 后端（探测失败 / windows.info 报错时都走这里）。"""
+    store.reset_jobs()
+    v2jm = _try_vol2(store)
+    if v2jm is None:
+        return None
+    STATE["jobs"] = v2jm
+    STATE["backend"] = "vol2"
+    STATE["vol2_runner"] = v2jm.runner
+    store.set_meta("symbol_error", "")
+    v2jm.start_phase(1)
+    _auto_phase2(v2jm, store)
+    return v2jm
+
+
+def _force_vol2_start(store: Store) -> None:
+    """--vol2：不管 Vol3 能不能解，直接用 Vol2 起。"""
+    if _switch_to_vol2(store) is None:
+        store.set_meta("symbol_error",
+                       "Vol2 后端不可用：没找到 volatility 2.6 或 profile 识别失败")
 
 
 def _symbol_gate(jm: JobManager, store: Store) -> None:
@@ -222,6 +270,15 @@ def _symbol_gate(jm: JobManager, store: Store) -> None:
                 _auto_phase2(v2jm, store)
                 return
             store.set_meta("symbol_error", err[-900:] or "windows.info 执行失败")
+            return
+        # 符号可用，但还要确认真的能读出进程：缺 .vmss 的 VMware .vmem
+        # 会 info 成功、pslist 0 条。这种情况直接换 Vol2，别让 30 多个插件白跑。
+        if _probe_vol3_pslist(jm.runner) == 0:
+            if _switch_to_vol2(store) is not None:
+                return
+            store.set_meta("symbol_error",
+                           "Vol3 能识别内核但读不出进程（多半是 .vmem 缺 .vmss 元数据），"
+                           "Vol2 后端也不可用")
             return
         # 符号可用 → 跑剩下的 phase1，再自动接 phase2
         jm.start_phase(1)
@@ -987,6 +1044,8 @@ def main() -> None:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--workers", type=int, default=6, help="并发跑 Vol3 插件的进程数")
     ap.add_argument("--vol", default=None, help="vol.exe 路径（默认自动探测）")
+    ap.add_argument("--vol2", action="store_true",
+                    help="强制用 Volatility 2 后端（.vmem 缺 .vmss 元数据时 Vol3 会读出 0 个进程）")
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--autostart", type=int, default=1, help="启动后自动跑 phase1；0=不跑")
     ap.add_argument("--data", default=None, help="数据目录（默认 %%LOCALAPPDATA%%\\MemForge）")
@@ -1012,10 +1071,14 @@ def main() -> None:
         EXTRACT = os.path.join(args.data, "extract")
     init_state(image, args.db, args.workers, args.vol)
     if args.autostart and STATE.get("jobs"):
-        # 先单个跑 info 探符号，成功后才铺开 phase1（见 _symbol_gate）
-        STATE["jobs"].start("windows.info")
-        threading.Thread(target=_symbol_gate, args=(STATE["jobs"], STATE["store"]),
-                         daemon=True, name="symbol-gate").start()
+        if args.vol2:
+            threading.Thread(target=_force_vol2_start, args=(STATE["store"],),
+                             daemon=True, name="vol2-start").start()
+        else:
+            # 先单个跑 info 探符号，成功后才铺开 phase1（见 _symbol_gate）
+            STATE["jobs"].start("windows.info")
+            threading.Thread(target=_symbol_gate, args=(STATE["jobs"], STATE["store"]),
+                             daemon=True, name="symbol-gate").start()
 
     import uvicorn
     url = f"http://{args.host}:{args.port}/"
