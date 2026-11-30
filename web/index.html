@@ -106,13 +106,21 @@
     <div class="crack-row">
       <span class="crack-lbl">字典</span>
       <div class="crack-modes">
-        <label><input type="radio" name="crack-mode" value="builtin" checked> 内置 131 条 + 用户名变体</label>
+        <label><input type="radio" name="crack-mode" value="rockyou" checked> rockyou（1434 万条，适合 hashcat）</label>
+        <label><input type="radio" name="crack-mode" value="builtin"> 内置 131 条 + 用户名变体</label>
         <label><input type="radio" name="crack-mode" value="text"> 自己给密码</label>
         <label><input type="radio" name="crack-mode" value="file"> 字典文件</label>
       </div>
     </div>
     <textarea id="crack-text" rows="4" placeholder="每行一个候选密码（也可用逗号分隔）" hidden></textarea>
-    <input id="crack-path" placeholder="字典文件绝对路径，例如 D:\tools\wordlists\rockyou.txt" hidden>
+    <input id="crack-path" placeholder="字典文件绝对路径，例如 D:\tools\wordlists\my.txt" hidden>
+    <div class="crack-row">
+      <span class="crack-lbl">引擎</span>
+      <div class="crack-modes">
+        <label><input type="radio" name="crack-engine" value="auto" checked> 自动（有 hashcat 就用，快 30 倍以上）</label>
+        <label><input type="radio" name="crack-engine" value="python"> 纯 Python（无需 hashcat，慢）</label>
+      </div>
+    </div>
 
     <div class="crack-row">
       <span class="crack-lbl">验证</span>

@@ -130,6 +130,11 @@ function syncCrackMode() {
   $('#crack-path').hidden = m !== 'file';
 }
 
+function crackEngine() {
+  const el = document.querySelector('input[name="crack-engine"]:checked');
+  return el ? el.value : 'auto';
+}
+
 async function runCrack() {
   if (!CRACK_TARGETS.length) return;
   const btn = $('#crack-run');
@@ -143,6 +148,7 @@ async function runCrack() {
       body: JSON.stringify({
         targets: CRACK_TARGETS,
         mode: crackMode(),
+        engine: crackEngine(),
         text: $('#crack-text').value,
         path: $('#crack-path').value.trim(),
       }),
@@ -150,8 +156,11 @@ async function runCrack() {
     const j = await res.json();
     if (!res.ok) throw new Error(j.detail || ('HTTP ' + res.status));
     renderCrackResult(j);
-    st.textContent = '试了 ' + j.tried.toLocaleString() + ' 条 · ' + j.speed.toLocaleString() +
-      ' hash/s · ' + j.elapsed + 's · 命中 ' + j.cracked + ' 个';
+    const eng = j.engine === 'hashcat' ? 'hashcat' : '纯 Python';
+    const spd = j.speed ? (' · ' + j.speed.toLocaleString() + ' hash/s') : '';
+    st.textContent = eng + ' · 试了 ' + (j.tried || 0).toLocaleString() + ' 条' + spd +
+      ' · ' + j.elapsed + 's · 命中 ' + (j.cracked || 0) + ' 个' +
+      (j.dict_note ? (' · ' + j.dict_note) : '');
   } catch (e) {
     st.textContent = '';
     alert('爆破失败：' + e.message);
@@ -161,7 +170,7 @@ async function runCrack() {
 }
 
 function renderCrackResult(j) {
-  const hits = (j.results || []).filter((r) => r.cracked);
+  const hits = (j.results || []).filter((r) => r.cracked || r.password != null);
   const miss = (j.results || []).filter((r) => !r.cracked && r.hash);
   let html = '';
   if (hits.length) {

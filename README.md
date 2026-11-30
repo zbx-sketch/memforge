@@ -264,6 +264,55 @@ System
 
 需要 `MEMFORGE_VOL2` 指向 vol2 standalone exe，或放在 `D:\tools\vol2\`。
 
+## 哈希爆破：内置 rockyou + hashcat
+
+副栏「爆破全部」打开的对话框里，**字典默认是 rockyou**（1434 万条），**引擎默认自动选 hashcat**。
+
+### 内置词表
+
+`data/rockyou.txt.gz` 随 exe 打包（**50.9 MB 压缩 → 解压 133 MB**），首次爆破时自动解到
+`%LOCALAPPDATA%\MemForge\wordlists\rockyou.txt`（0.5 秒），之后复用。
+
+| 项 | 值 |
+|---|---|
+| 条数 | 14,344,392 |
+| 压缩后 | 50.9 MB（gzip） |
+| 解压后 | 133.4 MB |
+| 解压耗时 | 0.5 s |
+| 来源 | Kali 官方 `wordlists` 包 |
+
+### 为什么接 hashcat
+
+**纯 Python 单线程算 NTLM 是 43,375 hash/s** —— rockyou 全跑完要 **330 秒**。
+hashcat 在 RTX 5070 上是 **69,820 MH/s**（约 69.8 GH/s，NTLM 模式 1000）：
+
+```
+Speed.#01........: 67434.9 MH/s   (RTX 5070 Laptop, OpenCL)
+Speed.#02........:  2385.4 MH/s   (Radeon 610M 核显)
+Speed.#*.........: 69820.3 MH/s
+```
+
+**快 160 万倍**。实测 rockyou 全跑完 **4.3 秒**（绝大部分是 hashcat 启动 + 加载字典的开销，不是算力）。
+
+hashcat 自动探测顺序：`MEMFORGE_HASHCAT` 环境变量 → `D:\tools\hashcat-7.0.0\hashcat.exe` →
+`C:\Tools\hashcat\` → `%ProgramFiles%\hashcat\` → PATH。
+
+**没装 hashcat 也能用** —— 自动退回纯 Python，只是慢（rockyou 会截断到 300 万条）。
+
+### 实测
+
+```
+POST /api/crack  {"targets":[{user,hash}...], "mode":"rockyou", "engine":"auto"}
+→ 4.3 s，engine=hashcat，试了 3 条，命中 2 个
+
+test_password  8846f7ea...  → "password"
+test_empty     31d6cfe0...  → ""        （空密码）
+taqi7          7f21caca...  → null      （anxinqi 不在 rockyou 里，正常）
+```
+
+注意最后一条：**rockyou 只覆盖常见弱口令**，像 `anxinqi` 这种不在里面。
+要打这类密码得上规则（`-r rules/best64.rule`）或者自己造字典。
+
 ## lsass 凭据提取（wdigest 明文）
 
 副栏的 **提取 lsass 凭据** 按钮：从 lsass 进程内存里挖 wdigest 明文和 MSV 哈希。

@@ -45,6 +45,9 @@ for pkg in ("pypykatz", "minikerberos", "minidump", "winacl", "unicrypto"):
 import os as _os
 
 datas = [("web", "web")] + globals().get("_extra_datas", [])
+# 内置词表：rockyou.txt.gz（50.9 MB → 解压 133 MB / 1434 万条）
+if _os.path.isdir("data"):
+    datas.append(("data", "data"))
 # 想一起打包 MemProcFS（注意 AGPL 分发义务）：设 MEMPROCFS_DIR 指向它的安装目录
 _mp = _os.environ.get("MEMPROCFS_DIR", "")
 if _mp and _os.path.isdir(_mp):

@@ -274,7 +274,11 @@ def api_crack_check(payload: dict):
 
 @app.post("/api/crack")
 def api_crack(payload: dict):
-    """按字典爆破 NTLM。targets: [{user, hash}]。"""
+    """按字典爆破 NTLM。targets: [{user, hash}]。
+
+    engine:   auto（默认，有 hashcat 就用）/ hashcat / python
+    wordlist: builtin（内置 131 条）/ rockyou（内置 1434 万）/ file（path 指定）
+    """
     from core import crack as C
     targets = payload.get("targets") or []
     if not targets:
@@ -282,16 +286,42 @@ def api_crack(payload: dict):
     mode = payload.get("mode") or "builtin"
     text = payload.get("text") or ""
     path = payload.get("path") or ""
+    engine = str(payload.get("engine") or "auto").lower()
+    wordlist = str(payload.get("wordlist") or "").lower()
     names = [t.get("user") or "" for t in targets]
-    words, note = C.build_words(mode, text=text, path=path, target_names=names)
+
+    hc = C.find_hashcat()
+    if not wordlist:
+        # 没指定时：有 hashcat 就默认上 rockyou（10 秒），否则用内置小字典
+        wordlist = "rockyou" if hc else "builtin"
+
+    if wordlist == "rockyou" and engine in ("auto", "hashcat") and hc:
+        wl, note = C.ensure_rockyou(os.path.join(_USER_DATA, "wordlists"))
+        if not wl:
+            raise HTTPException(500, note)
+        res = C.crack_ntlm_hashcat(targets, wl, hc)
+        res["dict_note"] = "%s（hashcat 后端）" % note
+        return res
+
+    if wordlist == "rockyou" and not hc:
+        wl, note = C.ensure_rockyou(os.path.join(_USER_DATA, "wordlists"))
+        if not wl:
+            raise HTTPException(500, note)
+        path = wl
+        mode = "all"
+        note += "；没找到 hashcat，退回纯 Python（会慢很多）"
+    else:
+        note = ""
+
+    words, note2 = C.build_words(mode, text=text, path=path, target_names=names)
     if not words:
-        raise HTTPException(400, "候选字典是空的：%s" % note)
+        raise HTTPException(400, "候选字典是空的：%s" % note2)
     limit = int(payload.get("limit") or 3_000_000)
     if len(words) > limit:
         words = words[:limit]
-        note += "；已截断到 %d 条" % limit
+        note2 += "；已截断到 %d 条" % limit
     res = C.crack_ntlm(targets, words)
-    res["dict_note"] = note
+    res["dict_note"] = (note + "；" if note else "") + note2 + "（纯 Python 后端）"
     return res
 
 

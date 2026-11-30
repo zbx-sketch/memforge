@@ -5,8 +5,12 @@
 """
 from __future__ import annotations
 
+import gzip
 import os
+import shutil
 import struct
+import subprocess
+import tempfile
 import time
 
 EMPTY_LM = "aad3b435b51404eeaad3b435b51404ee"
@@ -196,6 +200,145 @@ def crack_ntlm(targets: list[dict], words: list[str], progress=None) -> dict:
         "speed": round(tried / elapsed) if elapsed > 0 else 0,
         "cracked": sum(1 for r in results if r["cracked"]),
     }
+
+
+# ---------------- hashcat 后端 + 内置 rockyou ----------------
+
+ROCKYOU_GZ = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          "data", "rockyou.txt.gz")
+
+
+def find_hashcat() -> str | None:
+    """找 hashcat.exe。按环境变量 → 常见安装位置 → PATH 顺序。"""
+    cands = [os.environ.get("MEMFORGE_HASHCAT") or ""]
+    cands += [
+        r"D:\tools\hashcat-7.0.0\hashcat.exe",
+        r"D:\tools\hashcat\hashcat.exe",
+        r"C:\Tools\hashcat\hashcat.exe",
+    ]
+    for d in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        root = os.environ.get(d)
+        if root:
+            cands.append(os.path.join(root, "hashcat", "hashcat.exe"))
+    try:
+        w = shutil.which("hashcat")
+        if w:
+            cands.append(w)
+    except Exception:  # noqa: BLE001
+        pass
+    for p in cands:
+        if p and os.path.isfile(p):
+            return os.path.abspath(p)
+    return None
+
+
+def ensure_rockyou(cache_dir: str) -> tuple[str | None, str]:
+    """把内置的 rockyou.txt.gz 解成明文并缓存。返回 (路径, 说明)。
+
+    首次约 0.5 秒 / 133 MB；之后直接复用缓存。
+    hashcat 不吃 .gz，纯 Python 后端虽然能流式读 gz 但慢一倍，所以统一解压。
+    """
+    if not os.path.isfile(ROCKYOU_GZ):
+        return None, "内置 rockyou 不存在（data/rockyou.txt.gz 没打包进来）"
+    out = os.path.join(cache_dir, "rockyou.txt")
+    try:
+        if os.path.isfile(out):
+            sz = os.path.getsize(out)
+            if sz > 100 * 1024 * 1024:      # 133 MB 左右算完整
+                return out, "rockyou 缓存命中（%.0f MB）" % (sz / 1048576)
+        os.makedirs(cache_dir, exist_ok=True)
+        tmp = out + ".tmp"
+        with gzip.open(ROCKYOU_GZ, "rb") as src, open(tmp, "wb") as dst:
+            shutil.copyfileobj(src, dst, 4 * 1024 * 1024)
+        os.replace(tmp, out)
+        return out, "rockyou 已解压（%.0f MB）" % (os.path.getsize(out) / 1048576)
+    except (OSError, EOFError) as exc:
+        return None, "rockyou 解压失败：%s" % exc
+
+
+def crack_ntlm_hashcat(targets: list[dict], wordlist: str, hashcat: str | None = None,
+                       progress=None) -> dict:
+    """用 hashcat 跑 NTLM（模式 1000）。返回结构与 crack_ntlm 一致。
+
+    实测 RTX 5070 + OpenCL：NTLM 约 69.8 GH/s；rockyou 1434 万条全跑完约 10 秒
+    （绝大部分耗时是加载字典和启动，不是算力）。纯 Python 单线程同样字典要 330 秒。
+    """
+    hc = hashcat or find_hashcat()
+    if not hc:
+        return {"ok": False, "error": "没找到 hashcat.exe（可设环境变量 MEMFORGE_HASHCAT）",
+                "results": [], "tried": 0, "elapsed": 0, "engine": "hashcat"}
+    if not wordlist or not os.path.isfile(wordlist):
+        return {"ok": False, "error": "字典文件不存在：%s" % wordlist,
+                "results": [], "tried": 0, "elapsed": 0, "engine": "hashcat"}
+
+    want: dict[str, list[str]] = {}
+    skipped = []
+    for t in targets:
+        h = (t.get("hash") or "").strip().lower()
+        if not h or h == EMPTY_LM:
+            continue
+        if len(h) != 32:
+            skipped.append({"user": t.get("user"), "hash": h, "why": "不是 32 位十六进制 MD4"})
+            continue
+        want.setdefault(h, []).append(t.get("user") or "")
+    if not want:
+        return {"ok": True, "results": [], "tried": 0, "elapsed": 0,
+                "engine": "hashcat", "skipped": skipped, "note": "没有可爆破的哈希"}
+
+    tmpdir = tempfile.mkdtemp(prefix="mfhc-")
+    hfile = os.path.join(tmpdir, "hash.txt")
+    ofile = os.path.join(tmpdir, "out.txt")
+    try:
+        with open(hfile, "w", encoding="utf-8", newline="\n") as fh:
+            for h in want:
+                fh.write(h + "\n")
+        cmd = [hc, "-m", "1000", "-a", "0", hfile, wordlist,
+               "--potfile-disable", "--quiet", "-o", ofile, "--force",
+               "-w", "3", "--status", "--status-timer", "2"]
+        t0 = time.time()
+        proc = subprocess.run(cmd, cwd=os.path.dirname(hc), capture_output=True,
+                              timeout=1800, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        elapsed = time.time() - t0
+        found: dict[str, str] = {}
+        if os.path.isfile(ofile):
+            with open(ofile, "r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    line = line.rstrip("\r\n")
+                    if ":" in line:
+                        h, pw = line.rsplit(":", 1)
+                        found[h.strip().lower()] = pw
+
+        results = []
+        for t in targets:
+            h = (t.get("hash") or "").strip().lower()
+            user = t.get("user") or ""
+            pw = found.get(h)
+            results.append({
+                "user": user,
+                "hash": h,
+                "password": pw,
+                "cracked": pw is not None,
+                "tried": len(want),
+                "source": "rockyou" if wordlist.endswith("rockyou.txt") else os.path.basename(wordlist),
+            })
+        tail = (proc.stdout or b"").decode("utf-8", "replace")[-300:]
+        # hashcat 退出码 0=全部破解 1=有未破解 2=错误
+        if proc.returncode not in (0, 1):
+            return {"ok": False, "error": "hashcat 退出码 %d：%s" % (proc.returncode, tail.strip()[:200]),
+                    "results": results, "tried": len(want), "elapsed": elapsed, "engine": "hashcat"}
+        hits = sum(1 for r in results if r["password"] is not None)
+        return {"ok": True, "results": results, "tried": len(want), "elapsed": round(elapsed, 1),
+                "speed": 0, "cracked": hits, "hits": hits,
+                "engine": "hashcat", "skipped": skipped,
+                "note": "hashcat %s" % ("全部破解" if proc.returncode == 0 else "部分破解")}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "hashcat 超时（30 分钟）", "results": [],
+                "tried": 0, "elapsed": 1800, "engine": "hashcat"}
+    finally:
+        try:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def check_one(password: str, hashes: list[str]) -> dict:
