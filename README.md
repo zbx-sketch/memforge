@@ -504,6 +504,65 @@ volatility_2.6_win64_standalone.exe -f memory.img --profile=Win2003SP1x86 filesc
 
 ## 更新日志
 
+### v2.0.6
+
+**① 修 pstree 永远 0 行**
+
+Vol2 的 `pstree` **不支持 `--output=json`**：
+
+```
+$ volatility_2.6_win64_standalone.exe -f X.vmem --profile=Win7SP1x64 pstree --output=json --output-file=o.json
+exit code = 1，输出文件 0 字节
+```
+
+所以它在插件表里的 phase 是 0（从不单独跑），本该由 `_ensure_tree()` 从 pslist 的
+PID/PPID 重建。但 `_ensure_tree` 只在 `_try_vol2` 里被调一次 —— 那一刻 **pslist 还没跑**，
+`count(pslist) == 0` 直接 return，于是 pstree 永远空。
+
+改成：`api_tabs` / `api_jobs` 每次查询时顺手补一次（用 `meta.tree_built` 保证只算一遍）。
+实测 pstree 从 **0 → 63 行**，带 `_depth` 缩进，UI 里有 ├─ 树形。
+
+**② hivescan 补名字**
+
+Vol2 的 `hivescan` 只吐物理偏移，**一列数字没有任何 hive 名**：
+
+```
+Offset(P)
+------------------
+0x000000000b92b010
+0x000000000db41410
+...
+```
+
+看着像「扫出来的东西很少」，其实是没信息量。现在用 `hivelist` 的 `Physical → Name`
+反查一遍，多出 `Name` 和 `Status` 两列：
+
+| Name | Offset(P) | Status |
+|---|---|---|
+| \??\C:\Users\Rick\ntuser.dat | 194162704 | 已加载 |
+| \SystemRoot\System32\Config\SAM | 558764048 | 已加载 |
+| [no name] | 759959568 | 已加载（无名字） |
+| — | … | 已卸载 / 内存残留 |
+
+**注意 13 行是 Vol2 的真实上限**，不是解析丢失：原生 `hivescan` 在 OtterCTF 上也只有 13 行
+（`hivelist` 也是 13）。Vol2 的 hivescan 只认「已挂载」的 hive，扫不到卸载残留；
+要看残留得上 Vol3 或做原始字节扫描（「深挖镜像」）。
+
+**③ 全面核对 25 个 Vol2 插件的行数**
+
+对照过原生命令，其余「行数不一致」都是**我一开始的对比方法错了** —— 文本输出里
+hexdump、反汇编、描述是**多行一块**，JSON 是**一行一条结构化记录**：
+
+| 插件 | JSON 行 | 文本行 | 说明 |
+|---|---|---|---|
+| svcscan | 413 | 3716 | 每服务 9 行字段 → 413×9 |
+| malfind | 33 | 1174 | 每命中含 hexdump+反汇编 → 33×35 |
+| userassist | 56 | 817 | 每条含 Raw Data hexdump |
+| devicetree | 124 | 924 | 树形缩进行 |
+| cmdline | 63 | 181 | 长命令行折行 |
+| dlllist | 2582 | 2874 | 表头/分组行 |
+| **pstree** | **0** | 63 | **真 bug，已修** |
+
 ### v2.0.5
 
 **① 修「爆破全部」按钮消失**

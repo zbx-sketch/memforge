@@ -78,7 +78,7 @@ _USER_DATA = _user_data_dir()
 DATA = os.path.join(_USER_DATA, "data")
 EXTRACT = os.path.join(_USER_DATA, "extract")
 
-VERSION = "2.0.5"
+VERSION = "2.0.6"
 
 STATE: dict = {}
 
@@ -670,6 +670,8 @@ def api_meta():
 @app.get("/api/tabs")
 def api_tabs():
     s = st()
+    if (s.get_meta("backend") or "") == "vol2":
+        _ensure_tree(s)          # pslist 跑完就补一份 pstree（幂等）
     counts = {r["tab"]: r["n"] for r in s.tabs_summary()}
     jobs = {j["plugin"]: j for j in s.jobs()}
     _backend = s.get_meta("backend") or "vol3"
@@ -736,6 +738,47 @@ def api_rows(tab: str | None = None, plugin: str | None = None,
             r["raw"] = json.loads(r["raw"]) if r["raw"] else {}
         except (TypeError, ValueError):
             r["raw"] = {}
+    # hivescan 只给物理偏移（Vol2 就这样，13 行没名字）。用 hivelist 的 Physical→Name
+    # 反查一下，把已加载的标出名字、没名字的标成「已卸载/残留」，不然这标签看着像没数据。
+    if rows and plugin and plugin.startswith("hivescan"):
+        try:
+            hrows, _ = s.rows("registry", "hivelist", 0, 200, None, "id", False)
+            name_by_phys = {}
+            for hr in hrows:
+                try:
+                    o = json.loads(hr["raw"]) if isinstance(hr.get("raw"), str) else (hr.get("raw") or {})
+                except (TypeError, ValueError):
+                    continue
+                ph = o.get("Physical")
+                if ph is None:
+                    continue
+                try:
+                    key = int(str(ph), 0)
+                except (TypeError, ValueError):
+                    continue
+                name_by_phys[key] = o.get("Name") or ""
+            for r in rows:
+                o = r.get("raw") or {}
+                po = o.get("Offset(P)")
+                if po is None:
+                    continue
+                try:
+                    key = int(str(po), 0)
+                except (TypeError, ValueError):
+                    continue
+                nm = name_by_phys.get(key)
+                if nm is None:
+                    o["Name"] = ""
+                    o["Status"] = "已卸载 / 内存残留"
+                elif not nm or nm == "[no name]":
+                    o["Name"] = nm or ""
+                    o["Status"] = "已加载（无名字）"
+                else:
+                    o["Name"] = nm
+                    o["Status"] = "已加载"
+        except Exception:  # noqa: BLE001
+            pass
+
     # lsadump 的 Data 是一串 hex（LSA secret 的原始字节，Vol2 原样吐出来）。
     # 不额外点按钮就该看到明文，这里直接解一次塞进同一行，前端会多出一列「Decoded」。
     for r in rows:
@@ -792,6 +835,12 @@ def api_search(q: str = Query(..., min_length=1), limit: int = 300, tabs: str | 
 
 @app.get("/api/jobs")
 def api_jobs():
+    try:
+        _s = st()
+        if (_s.get_meta("backend") or "") == "vol2":
+            _ensure_tree(_s)
+    except Exception:  # noqa: BLE001
+        pass
     s = st()
     jm = STATE.get("jobs")
     data = jm.status() if jm else {"jobs": s.jobs(), "running": []}
