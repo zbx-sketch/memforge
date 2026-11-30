@@ -78,6 +78,8 @@ _USER_DATA = _user_data_dir()
 DATA = os.path.join(_USER_DATA, "data")
 EXTRACT = os.path.join(_USER_DATA, "extract")
 
+VERSION = "2.0.0"
+
 STATE: dict = {}
 
 
@@ -483,6 +485,7 @@ def api_meta():
         "vol": getattr(STATE.get("runner"), "vol", None),
         "backend": s.get_meta("backend") or "vol3",
         "profile": s.get_meta("profile") or "",
+        "version": VERSION,
     }
 
 

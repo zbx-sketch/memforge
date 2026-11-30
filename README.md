@@ -1,5 +1,7 @@
 # MemForge · 内存镜像取证分析
 
+**v2.0.0** · Windows 内存镜像取证分析（Volatility 3 / Vol2 双后端 + MemProcFS 凭据提取）
+
 给一个内存镜像（.vmem/.raw/.dmp/.lime），打开浏览器就能：
 **先快后全地解析 → 多标签分类浏览 → 一个搜索框秒搜全量结果 → 搜不到再深挖原始字节**。
 
@@ -499,3 +501,33 @@ volatility_2.6_win64_standalone.exe -f memory.img --profile=Win2003SP1x86 filesc
 ## 免责声明
 
 内存取证涉及他人数据。请只分析你有权分析的对象（自己的机器、CTF 靶机、授权范围内的取证目标）。
+
+## 更新日志
+
+### v2.0.0
+
+**新增**
+
+- **lsass 凭据提取**：从 lsass 进程内存直接挖 wdigest 明文和 MSV 哈希。
+  走 MemProcFS 的 **Python bindings（vmm.dll）**读 VAD，**不需要 Dokan 挂载**。
+  实测 1 GB 的 Win7 镜像：**1.2 秒 / 19 MB 内存段**，解出 `taqi7 / anxinqi`。
+- **内置 rockyou.txt**（1434 万条，50.9 MB gzip 随 exe 打包，首次解压 0.5 秒）。
+- **hashcat 后端**：NTLM 爆破从纯 Python 的 **330 秒降到 4.3 秒**（69.8 GH/s @ RTX 5070）。
+  没装 hashcat 自动退回纯 Python。
+- **批量 dump**：勾选多行 → 「开始 dump」，带全选按钮；实测 1043 个地址 500 个成功（47.9 %）。
+- **Volatility 2 后端**：老系统（XP/2003）用 Vol2 standalone，15 秒出首屏，网络视图有 32 行。
+- **LSA 机密解码**：把 `lsadump` 的 Hex 解成明文，修掉了之前的乱码 bug。
+
+**修复**
+
+- exe 双击闪退：`ctypes.wintypes` 是延迟 import，PyInstaller 扫不到 → 打包后文件选择框
+  静默返回空、进程直接退出。已在 spec 里补 hiddenimport，并加了 `startup.log`。
+- 进程树从 `pslist` 的 PPID 在前端重建。
+- 表格列宽可拖拽调整。
+
+**打包体积**
+
+| 版本 | 解压后 |
+|---|---|
+| v1.0.0 | 60 MB |
+| v2.0.0 | **124 MB**（+ rockyou 50.9 MB + pypykatz 依赖链 18 MB） |
